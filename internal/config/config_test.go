@@ -35,6 +35,11 @@ func TestConfigSaveAndLoadRoundTrip(t *testing.T) {
 
 	cfg := Default()
 	cfg.Hotspot.SSID = "LabSpot"
+	cfg.Hotspot.MaxClients = 5
+	cfg.Hotspot.MACFilterMode = MACFilterBlocklist
+	cfg.Hotspot.MACBlocklist = []string{"11:22:33:44:55:66"}
+	cfg.Hotspot.DNSServers = []string{"1.1.1.1"}
+	cfg.Hotspot.DHCPReservations = []DHCPReservation{{MAC: "AA:BB:CC:DD:EE:FF", IP: "10.42.0.50", Hostname: "phone"}}
 	cfg.TTL.Downstream.Mode = ModeOSMatch
 	cfg.TTL.Downstream.TTLOffset = 1
 	cfg.TTL.ClientOverrides = []ClientOverride{

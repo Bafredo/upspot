@@ -34,6 +34,9 @@ type Client struct {
 	BytesDown      uint64                     `json:"bytes_down,omitempty"`
 	PacketsUp      uint64                     `json:"packets_up,omitempty"`
 	BytesUp        uint64                     `json:"bytes_up,omitempty"`
+	Paused         bool                       `json:"paused,omitempty"`
+	DownKbps       int                        `json:"down_kbps,omitempty"`
+	UpKbps         int                        `json:"up_kbps,omitempty"`
 }
 
 // Tracker maintains live per-client OS classifications and resolved TTL actions.
@@ -195,6 +198,28 @@ func (t *Tracker) UpdateCounters(down map[string][2]uint64, up map[string][2]uin
 		}
 		c.PacketsDown, c.BytesDown = pd, bd
 		c.PacketsUp, c.BytesUp = pu, bu
+	}
+}
+
+// UpdatePolicyFlags annotates each client with paused & bandwidth cap state for UI/status display.
+func (t *Tracker) UpdatePolicyFlags(hsCfg config.HotspotConfig, ttlCfg config.TTLConfig) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, c := range t.clients {
+		c.Paused = slices.Contains(ttlCfg.PausedMACs, c.MAC)
+		c.DownKbps = hsCfg.RateLimitDownKbps
+		c.UpKbps = hsCfg.RateLimitUpKbps
+		for _, cr := range ttlCfg.ClientRates {
+			if (cr.MatchMAC != "" && cr.MatchMAC == c.MAC) || (cr.MatchIP != "" && cr.MatchIP == c.IPv4) {
+				if cr.DownKbps > 0 {
+					c.DownKbps = cr.DownKbps
+				}
+				if cr.UpKbps > 0 {
+					c.UpKbps = cr.UpKbps
+				}
+				break
+			}
+		}
 	}
 }
 

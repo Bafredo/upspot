@@ -15,13 +15,9 @@ import (
 type TTLMode string
 
 const (
-	// ModeIncrement increments packet TTL/HL by IncrementValue (clamped to 255).
-	ModeIncrement TTLMode = "increment"
-	// ModeOSMatch sets packet TTL/HL based on detected client OS or nearest well-accepted OS TTL.
-	ModeOSMatch TTLMode = "os-match"
-	// ModeFixed sets packet TTL/HL to FixedTTL for all matching traffic.
-	ModeFixed TTLMode = "fixed"
-	// ModePassthrough leaves packet TTL/HL untouched in that direction.
+	ModeIncrement   TTLMode = "increment"
+	ModeOSMatch     TTLMode = "os-match"
+	ModeFixed       TTLMode = "fixed"
 	ModePassthrough TTLMode = "passthrough"
 )
 
@@ -54,6 +50,30 @@ const (
 	DriverNFTables NetfilterDriver = "nft"
 )
 
+// MACFilterMode controls MAC allowlist/blocklist behavior.
+type MACFilterMode string
+
+const (
+	MACFilterDisabled  MACFilterMode = "disabled"
+	MACFilterAllowlist MACFilterMode = "allowlist"
+	MACFilterBlocklist MACFilterMode = "blocklist"
+)
+
+// DHCPReservation binds a client MAC address to a fixed IPv4 address.
+type DHCPReservation struct {
+	MAC      string `json:"mac"`
+	IP       string `json:"ip"`
+	Hostname string `json:"hostname,omitempty"`
+}
+
+// ClientRateLimit sets optional per-client downstream/upstream Kbps caps.
+type ClientRateLimit struct {
+	MatchMAC string `json:"match_mac,omitempty"`
+	MatchIP  string `json:"match_ip,omitempty"`
+	DownKbps int    `json:"down_kbps,omitempty"`
+	UpKbps   int    `json:"up_kbps,omitempty"`
+}
+
 // Config is the top-level Upspot configuration.
 type Config struct {
 	Hotspot HotspotConfig `json:"hotspot"`
@@ -61,44 +81,55 @@ type Config struct {
 	State   StateConfig   `json:"state"`
 }
 
-// HotspotConfig configures Wi-Fi hotspot creation or attachment.
+// HotspotConfig configures Wi-Fi hotspot creation, access control, DHCP, and QoS.
 type HotspotConfig struct {
-	Backend         HotspotBackend `json:"backend"`
-	Interface       string         `json:"interface"`
-	Upstream        string         `json:"upstream"`
-	VirtualAP       bool           `json:"virtual_ap"`
-	AutoShareWiFi   bool           `json:"auto_share_wifi"`
-	VirtualAPName   string         `json:"virtual_ap_name"`
-	SSID            string         `json:"ssid"`
-	Password        string         `json:"password"`
-	Band            string         `json:"band"`
-	Channel         int            `json:"channel"`
-	Hidden          bool           `json:"hidden"`
-	SubnetCIDR      string         `json:"subnet_cidr"`
-	GatewayIP       string         `json:"gateway_ip"`
-	DHCPRangeStart  string         `json:"dhcp_range_start"`
-	DHCPRangeEnd    string         `json:"dhcp_range_end"`
-	LeaseFile       string         `json:"lease_file"`
-	EnableIPForward bool           `json:"enable_ip_forward"`
-	NATMasquerade   bool           `json:"nat_masquerade"`
+	Backend           HotspotBackend    `json:"backend"`
+	Interface         string            `json:"interface"`
+	Upstream          string            `json:"upstream"`
+	VirtualAP         bool              `json:"virtual_ap"`
+	AutoShareWiFi     bool              `json:"auto_share_wifi"`
+	VirtualAPName     string            `json:"virtual_ap_name"`
+	SSID              string            `json:"ssid"`
+	Password          string            `json:"password"`
+	Band              string            `json:"band"`
+	Channel           int               `json:"channel"`
+	Hidden            bool              `json:"hidden"`
+	SubnetCIDR        string            `json:"subnet_cidr"`
+	GatewayIP         string            `json:"gateway_ip"`
+	DHCPRangeStart    string            `json:"dhcp_range_start"`
+	DHCPRangeEnd      string            `json:"dhcp_range_end"`
+	LeaseFile         string            `json:"lease_file"`
+	EnableIPForward   bool              `json:"enable_ip_forward"`
+	NATMasquerade     bool              `json:"nat_masquerade"`
+	MaxClients        int               `json:"max_clients"`
+	MACFilterMode     MACFilterMode     `json:"mac_filter_mode"`
+	MACAllowlist      []string          `json:"mac_allowlist"`
+	MACBlocklist      []string          `json:"mac_blocklist"`
+	ClientIsolation   bool              `json:"client_isolation"`
+	DNSServers        []string          `json:"dns_servers"`
+	DHCPReservations  []DHCPReservation `json:"dhcp_reservations"`
+	RateLimitDownKbps int               `json:"rate_limit_down_kbps"`
+	RateLimitUpKbps   int               `json:"rate_limit_up_kbps"`
 }
 
-// TTLConfig configures TTL/Hop-Limit modification and OS fingerprinting.
+// TTLConfig configures TTL/Hop-Limit modification, OS fingerprinting, and per-client controls.
 type TTLConfig struct {
-	Driver           NetfilterDriver  `json:"driver"`
-	IPv4             bool             `json:"ipv4"`
-	IPv6             bool             `json:"ipv6"`
-	PreserveTTL1     bool             `json:"preserve_ttl1"`
-	Downstream       DirectionConfig  `json:"downstream"`
-	Upstream         DirectionConfig  `json:"upstream"`
-	WellAcceptedTTLs []int            `json:"well_accepted_ttls"`
-	SnapStrategy     SnapStrategy     `json:"snap_strategy"`
-	FallbackTTL      int              `json:"fallback_ttl"`
-	OSTTLMap         map[string]int   `json:"os_ttl_map"`
-	ClientOverrides  []ClientOverride `json:"client_overrides"`
-	SnifferEnabled   bool             `json:"sniffer_enabled"`
-	PollIntervalSec  int              `json:"poll_interval_sec"`
-	ClientStaleSec   int              `json:"client_stale_sec"`
+	Driver           NetfilterDriver   `json:"driver"`
+	IPv4             bool              `json:"ipv4"`
+	IPv6             bool              `json:"ipv6"`
+	PreserveTTL1     bool              `json:"preserve_ttl1"`
+	Downstream       DirectionConfig   `json:"downstream"`
+	Upstream         DirectionConfig   `json:"upstream"`
+	WellAcceptedTTLs []int             `json:"well_accepted_ttls"`
+	SnapStrategy     SnapStrategy      `json:"snap_strategy"`
+	FallbackTTL      int               `json:"fallback_ttl"`
+	OSTTLMap         map[string]int    `json:"os_ttl_map"`
+	ClientOverrides  []ClientOverride  `json:"client_overrides"`
+	PausedMACs       []string          `json:"paused_macs"`
+	ClientRates      []ClientRateLimit `json:"client_rates"`
+	SnifferEnabled   bool              `json:"sniffer_enabled"`
+	PollIntervalSec  int               `json:"poll_interval_sec"`
+	ClientStaleSec   int               `json:"client_stale_sec"`
 }
 
 // DirectionConfig configures TTL behavior for one traffic direction.
@@ -120,36 +151,41 @@ type ClientOverride struct {
 	UpstreamTTL   int    `json:"upstream_ttl,omitempty"`
 }
 
-// StateConfig controls runtime state persistence.
+// StateConfig controls runtime state persistence and notifications.
 type StateConfig struct {
-	Dir string `json:"dir"`
+	Dir           string `json:"dir"`
+	Notifications bool   `json:"notifications"`
 }
 
 // Default returns a safe, full-featured default configuration.
-// Downstream defaults to increment (+1) as traffic returns to clients,
-// while upstream defaults to os-match so outgoing traffic matches each client's OS
-// (or nearest well-accepted OS TTL), and both are fully configurable.
 func Default() Config {
 	return Config{
 		Hotspot: HotspotConfig{
-			Backend:         BackendAuto,
-			Interface:       "",
-			Upstream:        "",
-			VirtualAP:       false,
-			AutoShareWiFi:   true,
-			VirtualAPName:   "ap0",
-			SSID:            "Upspot-AP",
-			Password:        "upspot1234",
-			Band:            "bg",
-			Channel:         6,
-			Hidden:          false,
-			SubnetCIDR:      "10.42.0.0/24",
-			GatewayIP:       "10.42.0.1",
-			DHCPRangeStart:  "10.42.0.10",
-			DHCPRangeEnd:    "10.42.0.250",
-			LeaseFile:       "",
-			EnableIPForward: true,
-			NATMasquerade:   true,
+			Backend:          BackendAuto,
+			Interface:        "",
+			Upstream:         "",
+			VirtualAP:        false,
+			AutoShareWiFi:    true,
+			VirtualAPName:    "ap0",
+			SSID:             "Upspot-AP",
+			Password:         "upspot1234",
+			Band:             "bg",
+			Channel:          6,
+			Hidden:           false,
+			SubnetCIDR:       "10.42.0.0/24",
+			GatewayIP:        "10.42.0.1",
+			DHCPRangeStart:   "10.42.0.10",
+			DHCPRangeEnd:     "10.42.0.250",
+			LeaseFile:        "",
+			EnableIPForward:  true,
+			NATMasquerade:    true,
+			MaxClients:       0,
+			MACFilterMode:    MACFilterDisabled,
+			MACAllowlist:     []string{},
+			MACBlocklist:     []string{},
+			ClientIsolation:  false,
+			DNSServers:       []string{},
+			DHCPReservations: []DHCPReservation{},
 		},
 		TTL: TTLConfig{
 			Driver:       DriverAuto,
@@ -185,12 +221,15 @@ func Default() Config {
 				"cisco":   255,
 			},
 			ClientOverrides: []ClientOverride{},
+			PausedMACs:      []string{},
+			ClientRates:     []ClientRateLimit{},
 			SnifferEnabled:  true,
 			PollIntervalSec: 2,
 			ClientStaleSec:  600,
 		},
 		State: StateConfig{
-			Dir: "/run/upspot",
+			Dir:           "/run/upspot",
+			Notifications: true,
 		},
 	}
 }
@@ -250,6 +289,18 @@ func (c *Config) Normalize() {
 	if c.Hotspot.VirtualAPName == "" {
 		c.Hotspot.VirtualAPName = "ap0"
 	}
+	c.Hotspot.MACFilterMode = MACFilterMode(strings.ToLower(strings.TrimSpace(string(c.Hotspot.MACFilterMode))))
+	if c.Hotspot.MACFilterMode == "" {
+		c.Hotspot.MACFilterMode = MACFilterDisabled
+	}
+	c.Hotspot.MACAllowlist = normalizeMACList(c.Hotspot.MACAllowlist)
+	c.Hotspot.MACBlocklist = normalizeMACList(c.Hotspot.MACBlocklist)
+	c.Hotspot.DNSServers = normalizeTrimmedList(c.Hotspot.DNSServers)
+	for i := range c.Hotspot.DHCPReservations {
+		c.Hotspot.DHCPReservations[i].MAC = strings.ToLower(strings.TrimSpace(c.Hotspot.DHCPReservations[i].MAC))
+		c.Hotspot.DHCPReservations[i].IP = strings.TrimSpace(c.Hotspot.DHCPReservations[i].IP)
+		c.Hotspot.DHCPReservations[i].Hostname = strings.TrimSpace(c.Hotspot.DHCPReservations[i].Hostname)
+	}
 
 	c.TTL.Driver = NetfilterDriver(strings.ToLower(strings.TrimSpace(string(c.TTL.Driver))))
 	if c.TTL.Driver == "" {
@@ -282,6 +333,11 @@ func (c *Config) Normalize() {
 		c.TTL.ClientOverrides[i].MatchHostname = strings.ToLower(strings.TrimSpace(c.TTL.ClientOverrides[i].MatchHostname))
 		c.TTL.ClientOverrides[i].OS = strings.ToLower(strings.TrimSpace(c.TTL.ClientOverrides[i].OS))
 	}
+	c.TTL.PausedMACs = normalizeMACList(c.TTL.PausedMACs)
+	for i := range c.TTL.ClientRates {
+		c.TTL.ClientRates[i].MatchMAC = strings.ToLower(strings.TrimSpace(c.TTL.ClientRates[i].MatchMAC))
+		c.TTL.ClientRates[i].MatchIP = strings.TrimSpace(c.TTL.ClientRates[i].MatchIP)
+	}
 	if c.TTL.PollIntervalSec <= 0 {
 		c.TTL.PollIntervalSec = 2
 	}
@@ -291,6 +347,29 @@ func (c *Config) Normalize() {
 	if c.State.Dir == "" {
 		c.State.Dir = "/run/upspot"
 	}
+}
+
+func normalizeMACList(in []string) []string {
+	var out []string
+	for _, m := range in {
+		m = strings.ToLower(strings.TrimSpace(m))
+		if m != "" && !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func normalizeTrimmedList(in []string) []string {
+	var out []string
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func normalizeDirection(d *DirectionConfig) {
@@ -335,6 +414,40 @@ func (c Config) Validate() error {
 	}
 	if c.Hotspot.GatewayIP != "" && net.ParseIP(c.Hotspot.GatewayIP) == nil {
 		return fmt.Errorf("invalid hotspot.gateway_ip %q", c.Hotspot.GatewayIP)
+	}
+	if c.Hotspot.MaxClients < 0 || c.Hotspot.MaxClients > 250 {
+		return fmt.Errorf("hotspot.max_clients %d out of range [0,250]", c.Hotspot.MaxClients)
+	}
+	switch c.Hotspot.MACFilterMode {
+	case MACFilterDisabled, MACFilterAllowlist, MACFilterBlocklist:
+	default:
+		return fmt.Errorf("invalid hotspot.mac_filter_mode %q (want disabled|allowlist|blocklist)", c.Hotspot.MACFilterMode)
+	}
+	for _, mac := range c.Hotspot.MACAllowlist {
+		if _, err := net.ParseMAC(mac); err != nil {
+			return fmt.Errorf("invalid mac_allowlist entry %q: %w", mac, err)
+		}
+	}
+	for _, mac := range c.Hotspot.MACBlocklist {
+		if _, err := net.ParseMAC(mac); err != nil {
+			return fmt.Errorf("invalid mac_blocklist entry %q: %w", mac, err)
+		}
+	}
+	for _, dns := range c.Hotspot.DNSServers {
+		if net.ParseIP(dns) == nil {
+			return fmt.Errorf("invalid dns_servers IP %q", dns)
+		}
+	}
+	for i, res := range c.Hotspot.DHCPReservations {
+		if _, err := net.ParseMAC(res.MAC); err != nil {
+			return fmt.Errorf("dhcp_reservations[%d].mac %q invalid: %w", i, res.MAC, err)
+		}
+		if net.ParseIP(res.IP) == nil {
+			return fmt.Errorf("dhcp_reservations[%d].ip %q invalid", i, res.IP)
+		}
+	}
+	if c.Hotspot.RateLimitDownKbps < 0 || c.Hotspot.RateLimitUpKbps < 0 {
+		return errors.New("rate_limit_down_kbps and rate_limit_up_kbps cannot be negative")
 	}
 
 	switch c.TTL.Driver {

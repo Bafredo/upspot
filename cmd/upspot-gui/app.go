@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"upspot/internal/config"
+	"upspot/internal/control"
 	"upspot/internal/daemon"
 	"upspot/internal/execx"
 	"upspot/internal/fingerprint"
@@ -31,17 +33,26 @@ type InterfaceInfo struct {
 
 // DashboardPayload bundles live daemon status, persisted config, system diagnostics, and logs.
 type DashboardPayload struct {
-	Running        bool                 `json:"running"`
-	UptimeSec      int64                `json:"uptime_sec"`
-	State          daemon.State         `json:"state"`
-	Config         config.Config        `json:"config"`
-	ConfigPath     string               `json:"config_path"`
-	Doctor         hotspot.DoctorReport `json:"doctor"`
-	Interfaces     []InterfaceInfo      `json:"interfaces"`
-	LogTail        string               `json:"log_tail"`
-	APLogTail      string               `json:"ap_log_tail"`
-	DnsmasqLogTail string               `json:"dnsmasq_log_tail"`
-	UpspotBin      string               `json:"upspot_bin"`
+	Running            bool                 `json:"running"`
+	ControlSocketReady bool                 `json:"control_socket_ready"`
+	UptimeSec          int64                `json:"uptime_sec"`
+	State              daemon.State         `json:"state"`
+	ExternalAPs        []hotspot.ExternalAP `json:"external_aps"`
+	Config             config.Config        `json:"config"`
+	ConfigPath         string               `json:"config_path"`
+	Doctor             hotspot.DoctorReport `json:"doctor"`
+	Interfaces         []InterfaceInfo      `json:"interfaces"`
+	LogTail            string               `json:"log_tail"`
+	APLogTail          string               `json:"ap_log_tail"`
+	DnsmasqLogTail     string               `json:"dnsmasq_log_tail"`
+	UpspotBin          string               `json:"upspot_bin"`
+}
+
+// ApplyLiveResult reports the outcome of a live hot-reload attempt.
+type ApplyLiveResult struct {
+	Dashboard       DashboardPayload `json:"dashboard"`
+	RestartRequired bool             `json:"restart_required"`
+	Message         string           `json:"message"`
 }
 
 // ClassifyResult is returned by the GUI's offline TTL/OS simulator.
@@ -68,7 +79,6 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	// Ensure user config exists on first launch so CLI, GUI, and Quick Settings share it.
 	if _, err := os.Stat(a.configPath); errors.Is(err, os.ErrNotExist) {
 		_ = config.Save(a.configPath, config.Default())
 	}
@@ -96,29 +106,44 @@ func (a *App) GetDashboard() (DashboardPayload, error) {
 	var st daemon.State
 	running := false
 	var uptimeSec int64
-	if s, err := daemon.ReadState(cfg.State.Dir); err == nil && s.PID > 0 && isPIDAlive(s.PID) {
-		running = true
-		st = s
-		if !s.StartedAt.IsZero() {
-			uptimeSec = int64(time.Since(s.StartedAt).Seconds())
-			if uptimeSec < 0 {
-				uptimeSec = 0
+	if s, err := daemon.ReadState(cfg.State.Dir); err == nil {
+		alive := s.PID > 0 && isPIDAlive(s.PID)
+		if !alive && !s.UpdatedAt.IsZero() && time.Since(s.UpdatedAt) < 10*time.Second {
+			alive = true
+		}
+		if alive {
+			running = true
+			st = s
+			if !s.StartedAt.IsZero() {
+				uptimeSec = int64(time.Since(s.StartedAt).Seconds())
+				if uptimeSec < 0 {
+					uptimeSec = 0
+				}
 			}
 		}
 	}
 
+	var extAPs []hotspot.ExternalAP
+	if !running {
+		extAPs = hotspot.DetectExternalAPs(ctx, a.runner)
+	}
+
+	ctlReady := control.NewClient(cfg.State.Dir).Available()
+
 	return DashboardPayload{
-		Running:        running,
-		UptimeSec:      uptimeSec,
-		State:          st,
-		Config:         cfg,
-		ConfigPath:     a.configPath,
-		Doctor:         doc,
-		Interfaces:     ifaces,
-		LogTail:        readTail(filepath.Join(cfg.State.Dir, "upspot.log"), 6000),
-		APLogTail:      readTail(filepath.Join(cfg.State.Dir, "ap.log"), 6000),
-		DnsmasqLogTail: readTail(filepath.Join(cfg.State.Dir, "dnsmasq.log"), 6000),
-		UpspotBin:      bin,
+		Running:            running,
+		ControlSocketReady: ctlReady,
+		UptimeSec:          uptimeSec,
+		State:              st,
+		ExternalAPs:        extAPs,
+		Config:             cfg,
+		ConfigPath:         a.configPath,
+		Doctor:             doc,
+		Interfaces:         ifaces,
+		LogTail:            readTail(filepath.Join(cfg.State.Dir, "upspot.log"), 6000),
+		APLogTail:          readTail(filepath.Join(cfg.State.Dir, "ap.log"), 6000),
+		DnsmasqLogTail:     readTail(filepath.Join(cfg.State.Dir, "dnsmasq.log"), 6000),
+		UpspotBin:          bin,
 	}, nil
 }
 
@@ -177,6 +202,32 @@ func (a *App) SaveConfig(cfg config.Config) (config.Config, error) {
 	return cfg, nil
 }
 
+// ApplyLive saves cfg and hot-reloads TTL/MAC/QoS/isolation via control.sock if running.
+func (a *App) ApplyLive(cfg config.Config) (ApplyLiveResult, error) {
+	saved, err := a.SaveConfig(cfg)
+	if err != nil {
+		return ApplyLiveResult{}, err
+	}
+	ctl := control.NewClient(saved.State.Dir)
+	if ctl.Available() {
+		resp, err := ctl.Reload(&saved)
+		if err == nil {
+			dash, _ := a.GetDashboard()
+			return ApplyLiveResult{
+				Dashboard:       dash,
+				RestartRequired: resp.RestartRequired,
+				Message:         resp.Message,
+			}, nil
+		}
+	}
+	dash, err := a.GetDashboard()
+	return ApplyLiveResult{
+		Dashboard:       dash,
+		RestartRequired: dash.Running,
+		Message:         "Saved config. Click Apply & Restart to apply on running AP.",
+	}, err
+}
+
 // StartHotspot saves cfg and starts the privileged hotspot daemon via pkexec (or directly if root).
 func (a *App) StartHotspot(cfg config.Config) (DashboardPayload, error) {
 	if _, err := a.SaveConfig(cfg); err != nil {
@@ -190,6 +241,14 @@ func (a *App) StartHotspot(cfg config.Config) (DashboardPayload, error) {
 		return DashboardPayload{}, err
 	}
 	return a.GetDashboard()
+}
+
+// AttachExternalAP attaches Upspot's TTL/QoS/access engine to an already-running external AP interface.
+func (a *App) AttachExternalAP(iface string) (DashboardPayload, error) {
+	cfg := a.loadOrDefaultConfig()
+	cfg.Hotspot.Backend = config.BackendAttach
+	cfg.Hotspot.Interface = strings.TrimSpace(iface)
+	return a.StartHotspot(cfg)
 }
 
 // StopHotspot stops the running Upspot daemon and cleans up firewall/AP rules.
@@ -220,7 +279,7 @@ func (a *App) RestartHotspot(cfg config.Config) (DashboardPayload, error) {
 	return a.GetDashboard()
 }
 
-// ApplyQuickPreset applies one of "default", "os-match", or "increment" and restarts if active.
+// ApplyQuickPreset applies one of "default", "os-match", or "increment" (zero-drop hot reload when possible).
 func (a *App) ApplyQuickPreset(preset string) (DashboardPayload, error) {
 	cfg := a.loadOrDefaultConfig()
 	switch preset {
@@ -246,9 +305,93 @@ func (a *App) ApplyQuickPreset(preset string) (DashboardPayload, error) {
 		return DashboardPayload{}, fmt.Errorf("unknown preset %q", preset)
 	}
 
-	dash, err := a.GetDashboard()
-	if err == nil && dash.Running {
+	res, err := a.ApplyLive(cfg)
+	if err != nil {
+		return DashboardPayload{}, err
+	}
+	if res.Dashboard.Running && !control.NewClient(cfg.State.Dir).Available() {
 		return a.RestartHotspot(cfg)
+	}
+	return res.Dashboard, nil
+}
+
+// KickClient forcibly disconnects a station MAC via control socket (or pkexec iw fallback).
+func (a *App) KickClient(mac string) (DashboardPayload, error) {
+	cfg := a.loadOrDefaultConfig()
+	ctl := control.NewClient(cfg.State.Dir)
+	if ctl.Available() {
+		if err := ctl.Kick(mac); err != nil {
+			return DashboardPayload{}, err
+		}
+		return a.GetDashboard()
+	}
+	bin, err := findUpspotBinary()
+	if err != nil {
+		return DashboardPayload{}, err
+	}
+	if err := runPrivileged(bin, "kick", "-state-dir", cfg.State.Dir, mac); err != nil {
+		return DashboardPayload{}, err
+	}
+	return a.GetDashboard()
+}
+
+// BlockClient adds mac to mac_blocklist and disconnects it immediately.
+func (a *App) BlockClient(mac string) (DashboardPayload, error) {
+	cfg := a.loadOrDefaultConfig()
+	ctl := control.NewClient(cfg.State.Dir)
+	if ctl.Available() {
+		if err := ctl.Block(mac); err != nil {
+			return DashboardPayload{}, err
+		}
+		return a.GetDashboard()
+	}
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	if _, err := net.ParseMAC(mac); err != nil {
+		return DashboardPayload{}, err
+	}
+	if cfg.Hotspot.MACFilterMode == config.MACFilterDisabled {
+		cfg.Hotspot.MACFilterMode = config.MACFilterBlocklist
+	}
+	cfg.Hotspot.MACBlocklist = append(cfg.Hotspot.MACBlocklist, mac)
+	if _, err := a.SaveConfig(cfg); err != nil {
+		return DashboardPayload{}, err
+	}
+	return a.GetDashboard()
+}
+
+// UnblockClient removes mac from mac_blocklist.
+func (a *App) UnblockClient(mac string) (DashboardPayload, error) {
+	cfg := a.loadOrDefaultConfig()
+	ctl := control.NewClient(cfg.State.Dir)
+	if ctl.Available() {
+		if err := ctl.Unblock(mac); err != nil {
+			return DashboardPayload{}, err
+		}
+		return a.GetDashboard()
+	}
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	cfg.Hotspot.MACBlocklist = slices.DeleteFunc(cfg.Hotspot.MACBlocklist, func(m string) bool { return m == mac })
+	if _, err := a.SaveConfig(cfg); err != nil {
+		return DashboardPayload{}, err
+	}
+	return a.GetDashboard()
+}
+
+// TogglePauseClient pauses or resumes internet forwarding for a MAC without dropping Wi-Fi.
+func (a *App) TogglePauseClient(mac string, paused bool) (DashboardPayload, error) {
+	cfg := a.loadOrDefaultConfig()
+	ctl := control.NewClient(cfg.State.Dir)
+	if ctl.Available() {
+		if err := ctl.SetPaused(mac, paused); err != nil {
+			return DashboardPayload{}, err
+		}
+		return a.GetDashboard()
+	}
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	if paused {
+		cfg.TTL.PausedMACs = append(cfg.TTL.PausedMACs, mac)
+	} else {
+		cfg.TTL.PausedMACs = slices.DeleteFunc(cfg.TTL.PausedMACs, func(m string) bool { return m == mac })
 	}
 	if _, err := a.SaveConfig(cfg); err != nil {
 		return DashboardPayload{}, err
@@ -256,7 +399,47 @@ func (a *App) ApplyQuickPreset(preset string) (DashboardPayload, error) {
 	return a.GetDashboard()
 }
 
-// AddClientOverride inserts or updates a per-client OS/TTL override in config.
+// PinStaticIP adds or updates a static DHCP reservation for a client.
+func (a *App) PinStaticIP(mac, ip, hostname string) (config.Config, error) {
+	cfg := a.loadOrDefaultConfig()
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	ip = strings.TrimSpace(ip)
+	hostname = strings.TrimSpace(hostname)
+	res := config.DHCPReservation{MAC: mac, IP: ip, Hostname: hostname}
+	replaced := false
+	for i, cur := range cfg.Hotspot.DHCPReservations {
+		if cur.MAC == mac {
+			cfg.Hotspot.DHCPReservations[i] = res
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		cfg.Hotspot.DHCPReservations = append(cfg.Hotspot.DHCPReservations, res)
+	}
+	return a.SaveConfig(cfg)
+}
+
+// SetClientRateLimit configures per-client bandwidth limits (Kbps) and hot-reloads if running.
+func (a *App) SetClientRateLimit(mac, ip string, downKbps, upKbps int) (ApplyLiveResult, error) {
+	cfg := a.loadOrDefaultConfig()
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	ip = strings.TrimSpace(ip)
+	cfg.TTL.ClientRates = slices.DeleteFunc(cfg.TTL.ClientRates, func(r config.ClientRateLimit) bool {
+		return (mac != "" && r.MatchMAC == mac) || (mac == "" && ip != "" && r.MatchIP == ip)
+	})
+	if downKbps > 0 || upKbps > 0 {
+		cfg.TTL.ClientRates = append(cfg.TTL.ClientRates, config.ClientRateLimit{
+			MatchMAC: mac,
+			MatchIP:  ip,
+			DownKbps: downKbps,
+			UpKbps:   upKbps,
+		})
+	}
+	return a.ApplyLive(cfg)
+}
+
+// AddClientOverride inserts or updates a per-client OS/TTL override in config and hot-reloads if running.
 func (a *App) AddClientOverride(mac, ip, hostname, osName string, downTTL, upTTL int) (config.Config, error) {
 	cfg := a.loadOrDefaultConfig()
 	mac = strings.ToLower(strings.TrimSpace(mac))
@@ -284,24 +467,36 @@ func (a *App) AddClientOverride(mac, ip, hostname, osName string, downTTL, upTTL
 	if !replaced {
 		cfg.TTL.ClientOverrides = append(cfg.TTL.ClientOverrides, ov)
 	}
-	return a.SaveConfig(cfg)
+	res, err := a.ApplyLive(cfg)
+	if err != nil {
+		return cfg, err
+	}
+	return res.Dashboard.Config, nil
 }
 
-// DeleteClientOverride removes a per-client override by slice index.
+// DeleteClientOverride removes a per-client override by slice index and hot-reloads if running.
 func (a *App) DeleteClientOverride(index int) (config.Config, error) {
 	cfg := a.loadOrDefaultConfig()
 	if index < 0 || index >= len(cfg.TTL.ClientOverrides) {
 		return cfg, fmt.Errorf("override index %d out of range", index)
 	}
 	cfg.TTL.ClientOverrides = slices.Delete(cfg.TTL.ClientOverrides, index, index+1)
-	return a.SaveConfig(cfg)
+	res, err := a.ApplyLive(cfg)
+	if err != nil {
+		return cfg, err
+	}
+	return res.Dashboard.Config, nil
 }
 
-// UpdateOSTTLMap updates the custom OS-to-TTL mapping and persists config.
+// UpdateOSTTLMap updates the custom OS-to-TTL mapping and hot-reloads if running.
 func (a *App) UpdateOSTTLMap(osMap map[string]int) (config.Config, error) {
 	cfg := a.loadOrDefaultConfig()
 	cfg.TTL.OSTTLMap = osMap
-	return a.SaveConfig(cfg)
+	res, err := a.ApplyLive(cfg)
+	if err != nil {
+		return cfg, err
+	}
+	return res.Dashboard.Config, nil
 }
 
 // ClassifyPreview tests OS classification and TTL action resolution using current config.
@@ -371,12 +566,26 @@ func runPrivileged(bin string, args ...string) error {
 	return nil
 }
 
+// isPIDAlive checks whether pid is running, treating EPERM on root-owned daemons as alive.
 func isPIDAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
 	proc, err := os.FindProcess(pid)
 	if err != nil {
 		return false
 	}
-	return proc.Signal(syscall.Signal(0)) == nil
+	err = proc.Signal(syscall.Signal(0))
+	if err != nil && !errors.Is(err, syscall.EPERM) {
+		return false
+	}
+	if data, rErr := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); rErr == nil {
+		fields := strings.Fields(string(data))
+		if len(fields) >= 3 && fields[2] == "Z" {
+			return false
+		}
+	}
+	return true
 }
 
 func readTail(path string, maxBytes int) string {

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -78,5 +79,22 @@ func TestAppConfigOverridesAndClassifyPreview(t *testing.T) {
 	ifaces := app.listInterfaces(context.Background(), []string{"wlp0s20f3"}, "wlp0s20f3")
 	if len(ifaces) != 2 || ifaces[0].Name != "wlp0s20f3" || !ifaces[0].IsDefault || ifaces[0].Kind != "wifi" {
 		t.Fatalf("unexpected interface list: %+v", ifaces)
+	}
+
+	if !isPIDAlive(os.Getpid()) {
+		t.Fatal("expected current process PID to be alive")
+	}
+	if !isPIDAlive(1) {
+		t.Fatal("expected PID 1 (init/root, EPERM) to be detected as alive")
+	}
+
+	if _, err := app.BlockClient("aa:bb:cc:dd:ee:99"); err != nil {
+		t.Fatalf("BlockClient failed: %v", err)
+	}
+	if _, err := app.PinStaticIP("aa:bb:cc:dd:ee:99", "10.42.0.99", "pinned"); err != nil {
+		t.Fatalf("PinStaticIP failed: %v", err)
+	}
+	if _, err := app.SetClientRateLimit("aa:bb:cc:dd:ee:99", "10.42.0.99", 2500, 1000); err != nil {
+		t.Fatalf("SetClientRateLimit failed: %v", err)
 	}
 }

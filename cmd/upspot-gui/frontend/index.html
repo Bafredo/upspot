@@ -34,7 +34,7 @@
         </button>
         <button class="nav-item" data-view="hotspot">
           <span class="nav-icon" data-icon="hotspot"></span>
-          <span>Hotspot &amp; Wi-Fi</span>
+          <span>Hotspot &amp; Access</span>
         </button>
         <button class="nav-item" data-view="tools">
           <span class="nav-icon" data-icon="tools"></span>
@@ -56,7 +56,8 @@
         </div>
         <div class="power-actions">
           <button id="btn-start" class="btn btn-primary btn-sm">Start Hotspot</button>
-          <button id="btn-restart" class="btn btn-primary btn-sm hidden">Apply &amp; Restart</button>
+          <button id="btn-apply-live" class="btn btn-ok btn-sm hidden">Apply Live (No Drop)</button>
+          <button id="btn-restart" class="btn btn-primary btn-sm hidden">Restart AP</button>
           <button id="btn-stop" class="btn btn-danger btn-sm hidden">Stop Hotspot</button>
         </div>
       </div>
@@ -65,8 +66,9 @@
     <!-- Main Content -->
     <div class="main-area">
       <header class="main-header">
-        <div>
+        <div style="display:flex; align-items:center; gap:10px;">
           <h2 id="view-title">Overview</h2>
+          <span id="ipc-badge" class="pill pill-muted hidden">IPC</span>
         </div>
         <div class="main-header-right">
           <button id="btn-refresh" class="btn btn-sm">Refresh</button>
@@ -79,6 +81,10 @@
       </header>
 
       <div class="content-scroll">
+        <div id="external-ap-banner" class="banner banner-warn hidden">
+          <span id="external-ap-text">External hotspot detected.</span>
+          <button id="btn-attach-ext" class="btn btn-primary btn-sm">Attach TTL Engine</button>
+        </div>
         <div id="banner" class="banner banner-info hidden"></div>
 
         <!-- VIEW: OVERVIEW -->
@@ -100,7 +106,7 @@
               <span id="kpi-up-mode" class="kpi-sub">os-match</span>
             </div>
             <div class="kpi-card">
-              <span class="kpi-label">Radio &amp; Upstream</span>
+              <span class="kpi-label">Radio &amp; Policy</span>
               <span id="kpi-radio" class="kpi-value">Idle</span>
               <span id="kpi-upstream" class="kpi-sub">Auto concurrent STA+AP</span>
             </div>
@@ -109,7 +115,11 @@
           <div class="card">
             <div class="card-title-row">
               <h3>Live Packet &amp; TTL Pipeline</h3>
-              <span id="topo-ttl1-badge" class="pill pill-accent">TTL=1 Guard Active</span>
+              <div class="chip-list">
+                <span id="topo-ttl1-badge" class="pill pill-accent">TTL=1 Shield</span>
+                <span id="topo-iso-badge" class="pill pill-muted">Isolation Off</span>
+                <span id="topo-mac-badge" class="pill pill-muted">MAC Filter Off</span>
+              </div>
             </div>
             <div class="topology-wrap" id="topology-container"></div>
           </div>
@@ -134,7 +144,7 @@
           <div class="card">
             <div class="card-title-row">
               <h3>Quick TTL Profiles</h3>
-              <span class="muted" style="font-size:12px;">Applies immediately &amp; restarts if running</span>
+              <span class="muted" style="font-size:12px;">Zero-drop hot-reload when daemon is active</span>
             </div>
             <div class="preset-grid">
               <button class="preset-card" data-preset="default">
@@ -157,8 +167,11 @@
         <section id="view-devices" class="view">
           <div class="card">
             <div class="card-title-row">
-              <h3>Connected Devices</h3>
-              <span class="muted" style="font-size:12px;">Click any device to inspect fingerprints or override its TTL</span>
+              <div>
+                <h3 style="display:inline-block; margin-right:8px;">Connected Devices</h3>
+                <span id="devices-cap-badge" class="pill pill-muted">Unlimited</span>
+              </div>
+              <span class="muted" style="font-size:12px;">Click a row to inspect fingerprints, pin IP, or cap speed</span>
             </div>
             <div class="table-wrap">
               <table>
@@ -168,9 +181,9 @@
                     <th>IP / IPv6</th>
                     <th>Detected OS</th>
                     <th>Obs TTL</th>
-                    <th>Downstream</th>
-                    <th>Upstream</th>
+                    <th>Down / Up TTL</th>
                     <th>Traffic (Down / Up)</th>
+                    <th>Quick Actions</th>
                   </tr>
                 </thead>
                 <tbody id="devices-tbody">
@@ -186,7 +199,7 @@
           <div class="card">
             <div class="card-title-row">
               <h3>Directional TTL / Hop-Limit Pipeline</h3>
-              <button id="btn-save-ttl" class="btn btn-primary btn-sm">Save Rules</button>
+              <button id="btn-save-ttl" class="btn btn-primary btn-sm">Save &amp; Apply Live</button>
             </div>
 
             <div class="split-2">
@@ -318,7 +331,7 @@
           </div>
         </section>
 
-        <!-- VIEW: HOTSPOT & WI-FI -->
+        <!-- VIEW: HOTSPOT & ACCESS -->
         <section id="view-hotspot" class="view">
           <div class="card qr-card">
             <div class="qr-frame" id="wifi-qr"></div>
@@ -335,7 +348,7 @@
           <div class="card">
             <div class="card-title-row">
               <h3>Hotspot &amp; Concurrent Wi-Fi Settings</h3>
-              <button id="btn-save-hs" class="btn btn-primary btn-sm">Save Settings</button>
+              <button id="btn-save-hs" class="btn btn-primary btn-sm">Save &amp; Apply</button>
             </div>
             <div class="form-grid">
               <label class="field">SSID
@@ -392,10 +405,70 @@
             </div>
 
             <div class="checks-row" style="margin-top:14px;">
-              <label class="check"><input id="hs-auto-share" type="checkbox" /> Auto-share Wi-Fi (concurrent STA+AP when upstream is Wi-Fi)</label>
+              <label class="check"><input id="hs-auto-share" type="checkbox" /> Auto-share Wi-Fi (concurrent STA+AP)</label>
               <label class="check"><input id="hs-virtual-ap" type="checkbox" /> Always force virtual AP</label>
-              <label class="check"><input id="hs-nat" type="checkbox" /> Enable NAT Masquerade &amp; UFW/Docker Bypass</label>
+              <label class="check"><input id="hs-nat" type="checkbox" /> Enable NAT &amp; UFW/Docker Bypass</label>
               <label class="check"><input id="hs-hidden" type="checkbox" /> Hidden SSID</label>
+              <label class="check"><input id="hs-isolation" type="checkbox" /> Client Isolation (block peer-to-peer)</label>
+              <label class="check"><input id="state-notify" type="checkbox" /> Desktop Notifications</label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <h3>Access Control, Limits &amp; Custom DNS</h3>
+              <button id="btn-save-access" class="btn btn-primary btn-sm">Apply Access &amp; QoS</button>
+            </div>
+            <div class="form-grid">
+              <label class="field">Max Connected Devices (0 = unlimited)
+                <input id="hs-max-clients" type="number" min="0" max="250" />
+              </label>
+              <label class="field">Default Download Cap (Kbps, 0 = off)
+                <input id="hs-rate-down" type="number" min="0" max="1000000" />
+              </label>
+              <label class="field">Default Upload Cap (Kbps, 0 = off)
+                <input id="hs-rate-up" type="number" min="0" max="1000000" />
+              </label>
+
+              <label class="field">MAC Filter Mode
+                <select id="hs-mac-mode">
+                  <option value="disabled">disabled (allow all)</option>
+                  <option value="blocklist">blocklist (deny listed MACs)</option>
+                  <option value="allowlist">allowlist (permit ONLY listed MACs)</option>
+                </select>
+              </label>
+              <label class="field">Custom DNS Servers (CSV, blank = system)
+                <input id="hs-dns" type="text" placeholder="1.1.1.1, 8.8.8.8" />
+                <div class="chip-list" style="margin-top:4px;">
+                  <button type="button" class="btn btn-xs dns-preset" data-dns="">System</button>
+                  <button type="button" class="btn btn-xs dns-preset" data-dns="1.1.1.1, 1.0.0.1">Cloudflare</button>
+                  <button type="button" class="btn btn-xs dns-preset" data-dns="9.9.9.9, 149.112.112.112">Quad9</button>
+                  <button type="button" class="btn btn-xs dns-preset" data-dns="94.140.14.14, 94.140.15.15">AdGuard</button>
+                </div>
+              </label>
+              <div class="subcard" style="padding:10px; gap:6px;">
+                <span class="muted" style="font-size:11.5px;">Static DHCP Reservations</span>
+                <div id="dhcp-res-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+              </div>
+            </div>
+
+            <div class="split-2" style="margin-top:12px;">
+              <div class="subcard">
+                <strong>MAC Blocklist</strong>
+                <div id="mac-block-list" class="chip-list"></div>
+                <div class="input-row">
+                  <input id="mac-block-input" type="text" placeholder="aa:bb:cc:dd:ee:ff" />
+                  <button type="button" id="btn-mac-block-add" class="btn btn-sm">Add</button>
+                </div>
+              </div>
+              <div class="subcard">
+                <strong>MAC Allowlist</strong>
+                <div id="mac-allow-list" class="chip-list"></div>
+                <div class="input-row">
+                  <input id="mac-allow-input" type="text" placeholder="aa:bb:cc:dd:ee:ff" />
+                  <button type="button" id="btn-mac-allow-add" class="btn btn-sm">Add</button>
+                </div>
+              </div>
             </div>
           </div>
         </section>

@@ -17,7 +17,16 @@
     "dhcp_range_end": "10.42.0.250",
     "lease_file": "",
     "enable_ip_forward": true,
-    "nat_masquerade": true
+    "nat_masquerade": true,
+    "max_clients": 0,
+    "mac_filter_mode": "disabled",
+    "mac_allowlist": [],
+    "mac_blocklist": [],
+    "client_isolation": false,
+    "dns_servers": [],
+    "dhcp_reservations": [],
+    "rate_limit_down_kbps": 0,
+    "rate_limit_up_kbps": 0
   },
   "ttl": {
     "driver": "auto",
@@ -58,11 +67,14 @@
         "os": "windows"
       }
     ],
+    "paused_macs": [],
+    "client_rates": [],
     "sniffer_enabled": true,
     "poll_interval_sec": 2,
     "client_stale_sec": 600
   },
   "state": {
-    "dir": "/run/upspot"
+    "dir": "/run/upspot",
+    "notifications": true
   }
 }

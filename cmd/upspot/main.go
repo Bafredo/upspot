@@ -17,11 +17,13 @@ import (
 	"time"
 
 	"upspot/internal/config"
+	"upspot/internal/control"
 	"upspot/internal/daemon"
 	"upspot/internal/execx"
 	"upspot/internal/fingerprint"
 	"upspot/internal/hotspot"
 	"upspot/internal/netfilter"
+	"upspot/internal/qos"
 )
 
 func main() {
@@ -48,6 +50,10 @@ func main() {
 		err = cmdInit(args)
 	case "classify":
 		err = cmdClassify(args)
+	case "reload":
+		err = cmdControlReload(args)
+	case "kick", "block", "unblock", "pause", "unpause":
+		err = cmdControlMAC(sub, args)
 	case "help", "-h", "--help":
 		printUsage()
 		return
@@ -72,6 +78,12 @@ Usage:
 Commands:
   start      Start hotspot (or attach to existing AP) and run TTL/OS engine
   stop       Stop running Upspot daemon and clean up firewall/AP rules
+  reload     Hot-reload TTL/MAC/isolation/QoS config on running daemon (no Wi-Fi drop)
+  kick       Disconnect a client MAC immediately
+  block      Add a client MAC to blocklist and disconnect it
+  unblock    Remove a client MAC from blocklist
+  pause      Pause internet forwarding for a client MAC
+  unpause    Resume internet forwarding for a client MAC
   status     Show active hotspot status, detected client OSes, and TTL rules
   doctor     Check Wi-Fi AP support, kernel xt_HL/nf_tables, and dependencies
   init       Write an example upspot.json configuration file
@@ -227,7 +239,7 @@ func cmdStart(runner execx.Runner, args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return daemon.Run(ctx, runner, cfg, os.Stdout)
+	return daemon.Run(ctx, runner, cfg, os.Stdout, daemon.RunOptions{ConfigPath: *cfgPath})
 }
 
 func startDetached(origArgs []string, stateDir string) error {
@@ -319,6 +331,7 @@ func cmdStop(runner execx.Runner, args []string) error {
 	defer cancel()
 	_ = netfilter.CleanupAll(ctx, runner)
 	hotspot.CleanupHotspotFirewall(ctx, runner)
+	qos.NewShaper(runner, "ap0").Cleanup(ctx)
 	_, _ = runner.Run(ctx, "nmcli", "connection", "down", "upspot-hotspot")
 	_, _ = runner.Run(ctx, "nmcli", "connection", "delete", "upspot-hotspot")
 	_, _ = runner.Run(ctx, "nft", "delete", "table", "inet", "upspot_nat")
@@ -536,6 +549,77 @@ func cmdClassify(args []string) error {
 		cls.OS, cls.BaseTTL, cls.Confidence, cls.Source)
 	fmt.Printf("Downstream:     op=%s  value=%d  (%s)\n", downAct.Op, downAct.Value, downAct.Reason)
 	fmt.Printf("Upstream:       op=%s  value=%d  (%s)\n", upAct.Op, upAct.Value, upAct.Reason)
+	return nil
+}
+
+func cmdControlReload(args []string) error {
+	fs := flag.NewFlagSet("reload", flag.ContinueOnError)
+	stateDir := fs.String("state-dir", "/run/upspot", "Directory containing Upspot runtime state")
+	cfgPath := fs.String("config", "", "Optional config JSON file to push to running daemon")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cl := control.NewClient(*stateDir)
+	if !cl.Available() {
+		return errors.New("upspot daemon control socket not found (is upspot running?)")
+	}
+	var cfgPtr *config.Config
+	if *cfgPath != "" {
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			return err
+		}
+		cfgPtr = &cfg
+	}
+	resp, err := cl.Reload(cfgPtr)
+	if err != nil {
+		return err
+	}
+	fmt.Println(resp.Message)
+	return nil
+}
+
+func cmdControlMAC(action string, args []string) error {
+	fs := flag.NewFlagSet(action, flag.ContinueOnError)
+	stateDir := fs.String("state-dir", "/run/upspot", "Directory containing Upspot runtime state")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: upspot %s [-state-dir /run/upspot] <mac>", action)
+	}
+	mac := fs.Arg(0)
+	cl := control.NewClient(*stateDir)
+	if !cl.Available() {
+		return errors.New("upspot daemon control socket not found (is upspot running?)")
+	}
+	switch action {
+	case "kick":
+		if err := cl.Kick(mac); err != nil {
+			return err
+		}
+		fmt.Printf("Kicked %s\n", mac)
+	case "block":
+		if err := cl.Block(mac); err != nil {
+			return err
+		}
+		fmt.Printf("Blocked %s\n", mac)
+	case "unblock":
+		if err := cl.Unblock(mac); err != nil {
+			return err
+		}
+		fmt.Printf("Unblocked %s\n", mac)
+	case "pause":
+		if err := cl.SetPaused(mac, true); err != nil {
+			return err
+		}
+		fmt.Printf("Paused %s\n", mac)
+	case "unpause":
+		if err := cl.SetPaused(mac, false); err != nil {
+			return err
+		}
+		fmt.Printf("Resumed %s\n", mac)
+	}
 	return nil
 }
 

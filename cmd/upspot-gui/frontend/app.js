@@ -12,6 +12,9 @@ let activeView = 'overview';
 let activeLogTab = 'upspot';
 let selectedClientMAC = null;
 let wellAcceptedTTLs = [64, 128, 255];
+let macBlocklist = [];
+let macAllowlist = [];
+let dhcpReservations = [];
 
 const $ = id => document.getElementById(id);
 
@@ -32,11 +35,11 @@ function showBanner(msg, kind = 'info') {
   el.textContent = msg;
   el.className = `banner banner-${kind}`;
   clearTimeout(el._timer);
-  el._timer = setTimeout(() => el.classList.add('hidden'), 6000);
+  el._timer = setTimeout(() => el.classList.add('hidden'), 6500);
 }
 
 function setBusy(busy) {
-  for (const id of ['btn-start', 'btn-stop', 'btn-restart', 'btn-save-hs', 'btn-save-ttl', 'btn-save-osmap']) {
+  for (const id of ['btn-start', 'btn-stop', 'btn-restart', 'btn-apply-live', 'btn-save-hs', 'btn-save-ttl', 'btn-save-access', 'btn-save-osmap']) {
     const el = $(id);
     if (el) el.disabled = busy;
   }
@@ -48,7 +51,7 @@ function setView(viewName) {
     overview: 'Overview',
     devices: 'Connected Devices',
     ttl: 'TTL & OS Rules',
-    hotspot: 'Hotspot & Concurrent Wi-Fi',
+    hotspot: 'Hotspot & Access Control',
     tools: 'Simulator, Diagnostics & Logs',
   };
   $('view-title').textContent = titles[viewName] || 'Overview';
@@ -135,6 +138,44 @@ function renderWellChips() {
   }
 }
 
+function renderMACChips(containerId, list, onRemove) {
+  const box = $(containerId);
+  if (!list.length) {
+    box.innerHTML = `<span class="muted" style="font-size:11.5px;">None</span>`;
+    return;
+  }
+  box.innerHTML = '';
+  for (const mac of list) {
+    const chip = document.createElement('span');
+    chip.className = 'ttl-chip';
+    chip.innerHTML = `<span class="mono">${escapeHtml(mac)}</span><button type="button" title="Remove">×</button>`;
+    chip.querySelector('button').addEventListener('click', () => onRemove(mac));
+    box.appendChild(chip);
+  }
+}
+
+function renderDHCPReservations() {
+  const box = $('dhcp-res-list');
+  if (!dhcpReservations.length) {
+    box.innerHTML = `<span class="muted" style="font-size:11.5px;">None (pin a device from Devices inspector)</span>`;
+    return;
+  }
+  box.innerHTML = '';
+  dhcpReservations.forEach((res, idx) => {
+    const row = document.createElement('div');
+    row.className = 'doctor-item';
+    row.innerHTML = `
+      <span class="mono">${escapeHtml(res.mac)} → ${escapeHtml(res.ip)}</span>
+      <button type="button" class="btn btn-danger btn-xs">×</button>
+    `;
+    row.querySelector('button').addEventListener('click', () => {
+      dhcpReservations.splice(idx, 1);
+      renderDHCPReservations();
+    });
+    box.appendChild(row);
+  });
+}
+
 function renderOSMap(osMap) {
   const grid = $('os-map-grid');
   grid.innerHTML = '';
@@ -165,7 +206,7 @@ function renderOverridesList(overrides) {
     ].filter(Boolean).join(' · ');
     row.innerHTML = `
       <div><code class="mono">${escapeHtml(target)}</code> <span class="muted">→ ${escapeHtml(rule)}</span></div>
-      <button type="button" class="btn btn-danger btn-sm">Delete</button>
+      <button type="button" class="btn btn-danger btn-xs">Delete</button>
     `;
     row.querySelector('button').addEventListener('click', async () => {
       try {
@@ -173,7 +214,7 @@ function renderOverridesList(overrides) {
         hydrateForm(updated, lastDash?.interfaces || []);
         showBanner('Override deleted.', 'ok');
       } catch (e) {
-        showBanner(String(e), true ? 'err' : 'info');
+        showBanner(String(e), 'err');
       }
     });
     box.appendChild(row);
@@ -200,6 +241,26 @@ function hydrateForm(cfg, interfaces) {
   $('hs-virtual-ap').checked = !!hs.virtual_ap;
   $('hs-nat').checked = hs.nat_masquerade !== false;
   $('hs-hidden').checked = !!hs.hidden;
+  $('hs-isolation').checked = !!hs.client_isolation;
+  $('state-notify').checked = cfg.state?.notifications !== false;
+
+  $('hs-max-clients').value = hs.max_clients || 0;
+  $('hs-rate-down').value = hs.rate_limit_down_kbps || 0;
+  $('hs-rate-up').value = hs.rate_limit_up_kbps || 0;
+  $('hs-mac-mode').value = hs.mac_filter_mode || 'disabled';
+  $('hs-dns').value = (hs.dns_servers || []).join(', ');
+  macBlocklist = [...(hs.mac_blocklist || [])];
+  macAllowlist = [...(hs.mac_allowlist || [])];
+  dhcpReservations = [...(hs.dhcp_reservations || [])];
+  renderMACChips('mac-block-list', macBlocklist, m => {
+    macBlocklist = macBlocklist.filter(x => x !== m);
+    renderMACChips('mac-block-list', macBlocklist, arguments.callee);
+  });
+  renderMACChips('mac-allow-list', macAllowlist, m => {
+    macAllowlist = macAllowlist.filter(x => x !== m);
+    renderMACChips('mac-allow-list', macAllowlist, arguments.callee);
+  });
+  renderDHCPReservations();
 
   const ttl = cfg.ttl || {};
   setDirectionUI('down', ttl.downstream);
@@ -239,6 +300,21 @@ function collectConfig() {
   cfg.hotspot.virtual_ap = $('hs-virtual-ap').checked;
   cfg.hotspot.nat_masquerade = $('hs-nat').checked;
   cfg.hotspot.hidden = $('hs-hidden').checked;
+  cfg.hotspot.client_isolation = $('hs-isolation').checked;
+  cfg.hotspot.max_clients = parseInt($('hs-max-clients').value, 10) || 0;
+  cfg.hotspot.rate_limit_down_kbps = parseInt($('hs-rate-down').value, 10) || 0;
+  cfg.hotspot.rate_limit_up_kbps = parseInt($('hs-rate-up').value, 10) || 0;
+  cfg.hotspot.mac_filter_mode = $('hs-mac-mode').value || 'disabled';
+  cfg.hotspot.mac_blocklist = [...macBlocklist];
+  cfg.hotspot.mac_allowlist = [...macAllowlist];
+  cfg.hotspot.dhcp_reservations = [...dhcpReservations];
+  cfg.hotspot.dns_servers = $('hs-dns').value
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  cfg.state = cfg.state || { dir: '/run/upspot' };
+  cfg.state.notifications = $('state-notify').checked;
 
   cfg.ttl = cfg.ttl || {};
   cfg.ttl.downstream = {
@@ -296,8 +372,15 @@ function renderTopology(dash) {
   const upTxt = `Up: ${formatDir(ttl.upstream)}`;
   const liveCls = dash.running ? 'topo-link live' : 'topo-link';
 
-  $('topo-ttl1-badge').textContent = (ttl.preserve_ttl1 !== false) ? 'TTL=1 Shield Active' : 'TTL=1 Shield Off';
+  const iso = dash.running ? st.client_isolation : dash.config?.hotspot?.client_isolation;
+  const macMode = dash.running ? st.mac_filter_mode : dash.config?.hotspot?.mac_filter_mode;
+
+  $('topo-ttl1-badge').textContent = (ttl.preserve_ttl1 !== false) ? 'TTL=1 Shield On' : 'TTL=1 Shield Off';
   $('topo-ttl1-badge').className = 'pill ' + ((ttl.preserve_ttl1 !== false) ? 'pill-accent' : 'pill-muted');
+  $('topo-iso-badge').textContent = iso ? 'Client Isolation On' : 'Isolation Off';
+  $('topo-iso-badge').className = 'pill ' + (iso ? 'pill-ok' : 'pill-muted');
+  $('topo-mac-badge').textContent = macMode && macMode !== 'disabled' ? `MAC: ${macMode}` : 'MAC Filter Off';
+  $('topo-mac-badge').className = 'pill ' + (macMode && macMode !== 'disabled' ? 'pill-warn' : 'pill-muted');
 
   $('topology-container').innerHTML = `
     <svg class="topology-svg" viewBox="0 0 760 152">
@@ -309,18 +392,18 @@ function renderTopology(dash) {
       <text x="94" y="83" text-anchor="middle" fill="var(--accent)" font-size="11.5" font-family="monospace">${escapeHtml(apIface)}</text>
       <text x="94" y="102" text-anchor="middle" fill="var(--muted)" font-size="11">${escapeHtml(hs.subnet_cidr || '10.42.0.0/24')}</text>
 
-      <rect x="200" y="36" width="84" height="22" rx="11" fill="var(--accent-soft)"/>
-      <text x="242" y="51" text-anchor="middle" fill="var(--accent)" font-size="10.5" font-weight="700">${escapeHtml(upTxt)}</text>
-      <rect x="200" y="94" width="84" height="22" rx="11" fill="var(--ok-soft)"/>
-      <text x="242" y="109" text-anchor="middle" fill="var(--ok)" font-size="10.5" font-weight="700">${escapeHtml(downTxt)}</text>
+      <rect x="195" y="36" width="96" height="22" rx="11" fill="var(--accent-soft)"/>
+      <text x="243" y="51" text-anchor="middle" fill="var(--accent)" font-size="10.5" font-weight="700">${escapeHtml(upTxt)}</text>
+      <rect x="195" y="94" width="96" height="22" rx="11" fill="var(--ok-soft)"/>
+      <text x="243" y="109" text-anchor="middle" fill="var(--ok)" font-size="10.5" font-weight="700">${escapeHtml(downTxt)}</text>
 
       <rect x="310" y="28" width="140" height="96" rx="14" fill="var(--subcard)" stroke="${dash.running ? 'var(--accent)' : 'var(--border-strong)'}" stroke-width="1.8"/>
       <text x="380" y="58" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">Upspot Engine</text>
       <text x="380" y="78" text-anchor="middle" fill="var(--muted)" font-size="11">${escapeHtml(st.driver || dash.config?.ttl?.driver || 'auto')} mangle</text>
       <text x="380" y="98" text-anchor="middle" fill="var(--accent)" font-size="11">${escapeHtml(hs.backend || 'auto')}</text>
 
-      <rect x="470" y="50" width="96" height="22" rx="11" fill="var(--subcard)" stroke="var(--border)"/>
-      <text x="518" y="65" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-weight="600">NAT Masquerade</text>
+      <rect x="468" y="50" width="100" height="22" rx="11" fill="var(--subcard)" stroke="var(--border)"/>
+      <text x="518" y="65" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-weight="600">NAT + Access</text>
 
       <rect x="586" y="34" width="160" height="84" rx="12" fill="var(--subcard)" stroke="var(--border-strong)"/>
       <text x="666" y="62" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">Upstream Internet</text>
@@ -341,6 +424,23 @@ function renderDashboard(dash) {
   const st = dash.state || {};
   const hs = st.hotspot || dash.config?.hotspot || {};
   const clients = st.clients || [];
+  const maxClients = dash.running ? (st.max_clients || 0) : (dash.config?.hotspot?.max_clients || 0);
+
+  // External AP Banner
+  const extBanner = $('external-ap-banner');
+  if (!dash.running && dash.external_aps && dash.external_aps.length > 0) {
+    const ext = dash.external_aps[0];
+    $('external-ap-text').textContent = `Active external hotspot detected on ${ext.interface}${ext.ssid ? ` (${ext.ssid})` : ''}.`;
+    extBanner.dataset.iface = ext.interface;
+    extBanner.classList.remove('hidden');
+  } else {
+    extBanner.classList.add('hidden');
+  }
+
+  // IPC badge
+  $('ipc-badge').classList.toggle('hidden', !dash.control_socket_ready);
+  $('ipc-badge').textContent = 'Hot-Reload Ready';
+  $('ipc-badge').className = 'pill ' + (dash.control_socket_ready ? 'pill-ok' : 'hidden');
 
   // Sidebar Power Card
   $('power-dot').className = 'dot' + (dash.running ? ' active' : '');
@@ -351,19 +451,19 @@ function renderDashboard(dash) {
     ? `${hs.hotspot_iface || '-'} → ${hs.upstream_iface || '-'}${hs.concurrent_ap ? ' (STA+AP)' : ''}`
     : 'Ready to start';
   $('btn-start').classList.toggle('hidden', dash.running);
+  $('btn-apply-live').classList.toggle('hidden', !dash.running || !dash.control_socket_ready);
   $('btn-restart').classList.toggle('hidden', !dash.running);
   $('btn-stop').classList.toggle('hidden', !dash.running);
-  $('nav-dev-count').textContent = String(clients.length);
+  $('nav-dev-count').textContent = maxClients > 0 ? `${clients.length}/${maxClients}` : String(clients.length);
+  $('devices-cap-badge').textContent = maxClients > 0 ? `Limit: ${clients.length} / ${maxClients}` : 'Unlimited';
 
-  // Rates
   if (dash.running) {
     rates.push(clients);
   } else {
     rates.reset();
   }
 
-  // KPIs
-  $('kpi-clients').textContent = String(clients.length);
+  $('kpi-clients').textContent = maxClients > 0 ? `${clients.length} / ${maxClients}` : String(clients.length);
   $('kpi-clients-sub').textContent = clients.length === 0
     ? 'Waiting for connections'
     : clients.map(c => c.hostname || c.ipv4 || c.mac).slice(0, 2).join(', ');
@@ -383,7 +483,6 @@ function renderDashboard(dash) {
   $('spark-down').innerHTML = renderSparkline(rates.downPps, 'var(--ok)', 'var(--ok-soft)');
   $('spark-up').innerHTML = renderSparkline(rates.upPps, 'var(--accent)', 'var(--accent-soft)');
 
-  // Highlight active preset card
   const curTTL = dash.running ? st : (dash.config?.ttl || {});
   const dm = curTTL.downstream?.mode;
   const um = curTTL.upstream?.mode;
@@ -415,14 +514,16 @@ function renderClients(clients, running) {
     const osName = c.classification?.os || 'unknown';
     const conf = c.classification?.confidence || 'low';
     const obs = c.signals?.observed_ttl ? `${c.signals.observed_ttl}` : (c.signals?.observed_hl ? `v6:${c.signals.observed_hl}` : '-');
+    const pausedPill = c.paused ? ` <span class="pill pill-danger">PAUSED</span>` : '';
+    const rateNote = (c.down_kbps || c.up_kbps) ? `<br><small class="muted">${c.down_kbps || '∞'}↓/${c.up_kbps || '∞'}↑ Kbps</small>` : '';
+
     tr.innerHTML = `
       <td>
-        <strong>${escapeHtml(c.hostname || 'Unnamed Device')}</strong><br>
+        <strong>${escapeHtml(c.hostname || 'Unnamed Device')}</strong>${pausedPill}<br>
         <code class="muted">${escapeHtml(c.mac)}</code>
       </td>
       <td>
-        <code>${escapeHtml(c.ipv4 || '-')}</code>
-        ${c.ipv6 ? `<br><small class="muted mono">${escapeHtml(c.ipv6)}</small>` : ''}
+        <code>${escapeHtml(c.ipv4 || '-')}</code>${rateNote}
       </td>
       <td>
         <span class="os-cell">
@@ -431,16 +532,70 @@ function renderClients(clients, running) {
         </span>
       </td>
       <td class="mono">${escapeHtml(obs)}</td>
-      <td><span class="pill pill-ok mono">${escapeHtml(c.downstream?.op)}:${c.downstream?.value ?? 0}</span></td>
-      <td><span class="pill pill-accent mono">${escapeHtml(c.upstream?.op)}:${c.upstream?.value ?? 0}</span></td>
+      <td>
+        <span class="pill pill-ok mono">${escapeHtml(c.downstream?.op)}:${c.downstream?.value ?? 0}</span>
+        <span class="pill pill-accent mono">${escapeHtml(c.upstream?.op)}:${c.upstream?.value ?? 0}</span>
+      </td>
       <td class="mono">
         ${c.packets_down || 0} / ${c.packets_up || 0}<br>
         <small class="muted">${formatBytes(c.bytes_down)} / ${formatBytes(c.bytes_up)}</small>
       </td>
+      <td>
+        <div class="input-row">
+          <button class="btn btn-xs act-pause" data-mac="${escapeHtml(c.mac)}" data-paused="${!!c.paused}">${c.paused ? 'Resume' : 'Pause'}</button>
+          <button class="btn btn-xs act-kick" data-mac="${escapeHtml(c.mac)}">Kick</button>
+          <button class="btn btn-danger btn-xs act-block" data-mac="${escapeHtml(c.mac)}">Block</button>
+        </div>
+      </td>
     `;
-    tr.addEventListener('click', () => openClientDrawer(c));
+    tr.addEventListener('click', e => {
+      if (e.target.closest('button')) return;
+      openClientDrawer(c);
+    });
     tbody.appendChild(tr);
   }
+
+  tbody.querySelectorAll('.act-pause').forEach(btn => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const nextPaused = btn.dataset.paused !== 'true';
+      try {
+        const dash = await api().TogglePauseClient(btn.dataset.mac, nextPaused);
+        renderDashboard(dash);
+        showBanner(`${nextPaused ? 'Paused' : 'Resumed'} internet for ${btn.dataset.mac}.`, 'ok');
+      } catch (err) {
+        showBanner(String(err), 'err');
+      }
+    });
+  });
+
+  tbody.querySelectorAll('.act-kick').forEach(btn => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      try {
+        const dash = await api().KickClient(btn.dataset.mac);
+        renderDashboard(dash);
+        showBanner(`Kicked ${btn.dataset.mac}.`, 'ok');
+      } catch (err) {
+        showBanner(String(err), 'err');
+      }
+    });
+  });
+
+  tbody.querySelectorAll('.act-block').forEach(btn => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      try {
+        const dash = await api().BlockClient(btn.dataset.mac);
+        hydrateForm(dash.config, dash.interfaces || []);
+        renderDashboard(dash);
+        showBanner(`Blocked MAC ${btn.dataset.mac}.`, 'ok');
+      } catch (err) {
+        showBanner(String(err), 'err');
+      }
+    });
+  });
+
   if (selectedClientMAC) {
     const updated = clients.find(c => c.mac === selectedClientMAC);
     if (updated) renderDrawerClient(updated);
@@ -467,7 +622,7 @@ function renderDrawerClient(c) {
   $('drawer-body').innerHTML = `
     <div class="subcard">
       <div class="card-title-row" style="margin-bottom:4px;">
-        <strong>Identity &amp; Traffic</strong>
+        <strong>Identity &amp; Access</strong>
         <span class="pill pill-accent">${escapeHtml(c.classification?.os || 'unknown')}</span>
       </div>
       <div class="power-meta">
@@ -477,6 +632,25 @@ function renderDrawerClient(c) {
         <span>Downstream: <strong class="mono">${c.packets_down || 0} pkts (${formatBytes(c.bytes_down)})</strong></span>
         <span>Upstream: <strong class="mono">${c.packets_up || 0} pkts (${formatBytes(c.bytes_up)})</strong></span>
       </div>
+      <div class="input-row" style="margin-top:6px;">
+        <button id="drw-pause" class="btn btn-sm">${c.paused ? 'Resume Internet' : 'Pause Internet'}</button>
+        <button id="drw-pin" class="btn btn-sm">Pin Static IP</button>
+        <button id="drw-kick" class="btn btn-sm">Kick</button>
+        <button id="drw-block" class="btn btn-danger btn-sm">Block</button>
+      </div>
+    </div>
+
+    <div class="subcard">
+      <strong>Bandwidth Limit (Kbps, 0 = default/off)</strong>
+      <div class="form-grid-2">
+        <label class="field">Download Kbps
+          <input id="drw-rate-down" type="number" min="0" value="${c.down_kbps || 0}" />
+        </label>
+        <label class="field">Upload Kbps
+          <input id="drw-rate-up" type="number" min="0" value="${c.up_kbps || 0}" />
+        </label>
+      </div>
+      <button id="drw-rate-save" class="btn btn-primary btn-sm">Apply Speed Cap</button>
     </div>
 
     <div class="subcard">
@@ -495,6 +669,57 @@ function renderDrawerClient(c) {
       ${overrideFormHTML(c.mac, c.ipv4 || '', c.hostname || '', c.classification?.os || '', 0, 0)}
     </div>
   `;
+
+  $('drw-pause').addEventListener('click', async () => {
+    try {
+      const dash = await api().TogglePauseClient(c.mac, !c.paused);
+      renderDashboard(dash);
+      showBanner(`${!c.paused ? 'Paused' : 'Resumed'} ${c.mac}.`, 'ok');
+    } catch (e) { showBanner(String(e), 'err'); }
+  });
+
+  $('drw-pin').addEventListener('click', async () => {
+    if (!c.ipv4) { showBanner('Client has no IPv4 yet.', 'err'); return; }
+    try {
+      const updated = await api().PinStaticIP(c.mac, c.ipv4, c.hostname || '');
+      hydrateForm(updated, lastDash?.interfaces || []);
+      showBanner(`Pinned ${c.mac} → ${c.ipv4} in DHCP reservations.`, 'ok');
+    } catch (e) { showBanner(String(e), 'err'); }
+  });
+
+  $('drw-kick').addEventListener('click', async () => {
+    try {
+      const dash = await api().KickClient(c.mac);
+      closeDrawer();
+      renderDashboard(dash);
+      showBanner(`Kicked ${c.mac}.`, 'ok');
+    } catch (e) { showBanner(String(e), 'err'); }
+  });
+
+  $('drw-block').addEventListener('click', async () => {
+    try {
+      const dash = await api().BlockClient(c.mac);
+      closeDrawer();
+      hydrateForm(dash.config, dash.interfaces || []);
+      renderDashboard(dash);
+      showBanner(`Blocked ${c.mac}.`, 'ok');
+    } catch (e) { showBanner(String(e), 'err'); }
+  });
+
+  $('drw-rate-save').addEventListener('click', async () => {
+    try {
+      const res = await api().SetClientRateLimit(
+        c.mac,
+        c.ipv4 || '',
+        parseInt($('drw-rate-down').value, 10) || 0,
+        parseInt($('drw-rate-up').value, 10) || 0,
+      );
+      hydrateForm(res.dashboard.config, res.dashboard.interfaces || []);
+      renderDashboard(res.dashboard);
+      showBanner(res.message || 'Speed cap applied.', 'ok');
+    } catch (e) { showBanner(String(e), 'err'); }
+  });
+
   wireDrawerOverrideForm();
 }
 
@@ -529,7 +754,7 @@ function overrideFormHTML(mac, ip, host, osVal, downTTL, upTTL) {
           <input id="ov-up" type="number" min="0" max="255" value="${upTTL || 0}" />
         </label>
       </div>
-      <button type="button" id="btn-ov-save" class="btn btn-primary btn-sm">Save Override</button>
+      <button type="button" id="btn-ov-save" class="btn btn-primary btn-sm">Save &amp; Apply Override</button>
     </div>
   `;
 }
@@ -549,7 +774,8 @@ function wireDrawerOverrideForm() {
       );
       hydrateForm(updated, lastDash?.interfaces || []);
       closeDrawer();
-      showBanner('Saved client override. Click Apply & Restart if hotspot is active.', 'ok');
+      await refresh();
+      showBanner('Saved and applied client override.', 'ok');
     } catch (e) {
       showBanner(String(e), 'err');
     }
@@ -621,23 +847,19 @@ async function refresh() {
 }
 
 function wireUI() {
-  // Inject sidebar SVG icons
   document.querySelectorAll('.nav-icon[data-icon]').forEach(el => {
     el.innerHTML = NAV_ICONS[el.dataset.icon] || '';
   });
 
-  // Theme selector
   setTheme(localStorage.getItem('upspot-theme') || 'system');
   document.querySelectorAll('#theme-switch .theme-btn').forEach(btn => {
     btn.addEventListener('click', () => setTheme(btn.dataset.themeVal));
   });
 
-  // Navigation
   document.querySelectorAll('#nav-list .nav-item').forEach(btn => {
     btn.addEventListener('click', () => setView(btn.dataset.view));
   });
 
-  // Refresh & Drawer
   $('btn-refresh').addEventListener('click', refresh);
   $('drawer-close').addEventListener('click', closeDrawer);
   $('drawer-backdrop').addEventListener('click', e => {
@@ -645,7 +867,22 @@ function wireUI() {
   });
   $('btn-add-ov-open').addEventListener('click', openNewOverrideDrawer);
 
-  // Segmented TTL mode controls
+  $('btn-attach-ext').addEventListener('click', async () => {
+    const iface = $('external-ap-banner').dataset.iface;
+    if (!iface) return;
+    try {
+      setBusy(true);
+      const dash = await api().AttachExternalAP(iface);
+      hydrateForm(dash.config, dash.interfaces || []);
+      renderDashboard(dash);
+      showBanner(`Attached TTL engine to ${iface}!`, 'ok');
+    } catch (e) {
+      showBanner(String(e), 'err');
+    } finally {
+      setBusy(false);
+    }
+  });
+
   document.querySelectorAll('.seg-btn').forEach(btn => {
     btn.addEventListener('click', () => setActiveSeg(btn.dataset.dir, btn.dataset.mode));
   });
@@ -653,7 +890,6 @@ function wireUI() {
     btn.addEventListener('click', () => { $(btn.dataset.target).value = btn.dataset.val; });
   });
 
-  // Well-accepted TTL chips
   $('btn-well-add').addEventListener('click', () => {
     const val = parseInt($('well-add-input').value, 10);
     if (Number.isNaN(val) || val < 1 || val > 255) {
@@ -667,7 +903,36 @@ function wireUI() {
     $('well-add-input').value = '';
   });
 
-  // Password show/hide + live QR updates
+  const addMACChip = (inputId, getList, setList, containerId) => {
+    const mac = $(inputId).value.trim().toLowerCase();
+    if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac)) {
+      showBanner('Enter a valid MAC address (aa:bb:cc:dd:ee:ff).', 'err');
+      return;
+    }
+    const list = getList();
+    if (!list.includes(mac)) {
+      const next = [...list, mac];
+      setList(next);
+      const rerender = m => {
+        setList(getList().filter(x => x !== m));
+        renderMACChips(containerId, getList(), rerender);
+      };
+      renderMACChips(containerId, next, rerender);
+    }
+    $(inputId).value = '';
+  };
+
+  $('btn-mac-block-add').addEventListener('click', () => {
+    addMACChip('mac-block-input', () => macBlocklist, v => { macBlocklist = v; }, 'mac-block-list');
+  });
+  $('btn-mac-allow-add').addEventListener('click', () => {
+    addMACChip('mac-allow-input', () => macAllowlist, v => { macAllowlist = v; }, 'mac-allow-list');
+  });
+
+  document.querySelectorAll('.dns-preset').forEach(btn => {
+    btn.addEventListener('click', () => { $('hs-dns').value = btn.dataset.dns; });
+  });
+
   $('btn-toggle-pw').addEventListener('click', () => {
     const pw = $('hs-password');
     const show = pw.type === 'password';
@@ -679,22 +944,23 @@ function wireUI() {
     $(id).addEventListener('change', updateQRPreview);
   }
 
-  // Save actions
-  const saveCfg = async () => {
+  const applyLiveCfg = async () => {
     try {
       setBusy(true);
-      const saved = await api().SaveConfig(collectConfig());
-      hydrateForm(saved, lastDash?.interfaces || []);
-      showBanner('Configuration saved to ~/.config/upspot/upspot.json', 'ok');
-      await refresh();
+      const res = await api().ApplyLive(collectConfig());
+      hydrateForm(res.dashboard.config, res.dashboard.interfaces || []);
+      renderDashboard(res.dashboard);
+      showBanner(res.message || 'Configuration saved.', res.restart_required ? 'warn' : 'ok');
     } catch (e) {
       showBanner(String(e), 'err');
     } finally {
       setBusy(false);
     }
   };
-  $('btn-save-hs').addEventListener('click', saveCfg);
-  $('btn-save-ttl').addEventListener('click', saveCfg);
+  $('btn-save-hs').addEventListener('click', applyLiveCfg);
+  $('btn-save-ttl').addEventListener('click', applyLiveCfg);
+  $('btn-save-access').addEventListener('click', applyLiveCfg);
+  $('btn-apply-live').addEventListener('click', applyLiveCfg);
 
   $('btn-save-osmap').addEventListener('click', async () => {
     try {
@@ -705,7 +971,8 @@ function wireUI() {
       });
       const saved = await api().UpdateOSTTLMap(nextMap);
       hydrateForm(saved, lastDash?.interfaces || []);
-      showBanner('OS-to-TTL mapping saved.', 'ok');
+      await refresh();
+      showBanner('OS-to-TTL mapping saved and applied.', 'ok');
     } catch (e) {
       showBanner(String(e), 'err');
     } finally {
@@ -713,7 +980,6 @@ function wireUI() {
     }
   });
 
-  // Power actions
   $('btn-start').addEventListener('click', async () => {
     try {
       setBusy(true);
@@ -758,7 +1024,6 @@ function wireUI() {
     }
   });
 
-  // Quick presets
   document.querySelectorAll('.preset-card').forEach(btn => {
     btn.addEventListener('click', async () => {
       try {
@@ -775,7 +1040,6 @@ function wireUI() {
     });
   });
 
-  // Live simulator
   for (const id of ['sim-ttl', 'sim-vendor', 'sim-host']) {
     $(id).addEventListener('input', runSimulation);
   }
@@ -788,7 +1052,6 @@ function wireUI() {
     });
   });
 
-  // Log tabs
   document.querySelectorAll('#log-tabs .theme-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       activeLogTab = btn.dataset.log;

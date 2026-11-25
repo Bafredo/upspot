@@ -14,15 +14,19 @@ import (
 
 // State represents the live runtime snapshot persisted to <state_dir>/state.json.
 type State struct {
-	PID          int                    `json:"pid"`
-	StartedAt    time.Time              `json:"started_at"`
-	UpdatedAt    time.Time              `json:"updated_at"`
-	Driver       config.NetfilterDriver `json:"driver"`
-	Hotspot      hotspot.RuntimeInfo    `json:"hotspot"`
-	Downstream   config.DirectionConfig `json:"downstream"`
-	Upstream     config.DirectionConfig `json:"upstream"`
-	PreserveTTL1 bool                   `json:"preserve_ttl1"`
-	Clients      []clients.Client       `json:"clients"`
+	PID             int                    `json:"pid"`
+	StartedAt       time.Time              `json:"started_at"`
+	UpdatedAt       time.Time              `json:"updated_at"`
+	Driver          config.NetfilterDriver `json:"driver"`
+	Hotspot         hotspot.RuntimeInfo    `json:"hotspot"`
+	Downstream      config.DirectionConfig `json:"downstream"`
+	Upstream        config.DirectionConfig `json:"upstream"`
+	PreserveTTL1    bool                   `json:"preserve_ttl1"`
+	MaxClients      int                    `json:"max_clients"`
+	MACFilterMode   config.MACFilterMode   `json:"mac_filter_mode"`
+	ClientIsolation bool                   `json:"client_isolation"`
+	PausedMACs      []string               `json:"paused_macs,omitempty"`
+	Clients         []clients.Client       `json:"clients"`
 }
 
 // StateFilePath returns the state JSON path inside stateDir.

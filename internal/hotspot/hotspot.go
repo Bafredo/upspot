@@ -556,13 +556,8 @@ func (m *Manager) setupNAT(ctx context.Context, apIface, upstream string) error 
 	_, _ = m.runner.Run(ctx, "iptables", "-t", "filter", "-N", "UPSPOT_FWD_ALLOW")
 	_, _ = m.runner.Run(ctx, "iptables", "-t", "filter", "-F", "UPSPOT_FWD_ALLOW")
 	_, _ = m.runner.Run(ctx, "iptables", "-t", "filter", "-I", "FORWARD", "1", "-j", "UPSPOT_FWD_ALLOW")
-	for _, rule := range [][]string{
-		{"-t", "filter", "-A", "UPSPOT_FWD_ALLOW", "-i", apIface, "-o", upstream, "-j", "ACCEPT"},
-		{"-t", "filter", "-A", "UPSPOT_FWD_ALLOW", "-i", upstream, "-o", apIface, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"},
-	} {
-		if _, err := m.runner.Run(ctx, "iptables", rule...); err != nil {
-			return fmt.Errorf("setup hotspot FORWARD allow rule: %w", err)
-		}
+	if err := SyncAccessRules(ctx, m.runner, apIface, upstream, m.cfg.Hotspot, m.cfg.TTL.PausedMACs, nil); err != nil {
+		return fmt.Errorf("setup hotspot FORWARD allow rule: %w", err)
 	}
 
 	// NAT Masquerade for hotspot subnet out via upstream interface.
@@ -587,6 +582,68 @@ func (m *Manager) setupNAT(ctx context.Context, apIface, upstream string) error 
 	return nil
 }
 
+// SyncAccessRules reconciles UPSPOT_FWD_ALLOW with client isolation, MAC filtering, and paused MACs.
+func SyncAccessRules(ctx context.Context, runner execx.Runner, apIface, upstream string, hsCfg config.HotspotConfig, pausedMACs []string, pausedIPs []string) error {
+	_, _ = runner.Run(ctx, "iptables", "-t", "filter", "-N", "UPSPOT_FWD_ALLOW")
+	if _, err := runner.Run(ctx, "iptables", "-t", "filter", "-F", "UPSPOT_FWD_ALLOW"); err != nil {
+		return err
+	}
+	if _, err := runner.Run(ctx, "iptables", "-t", "filter", "-C", "FORWARD", "-j", "UPSPOT_FWD_ALLOW"); err != nil {
+		_, _ = runner.Run(ctx, "iptables", "-t", "filter", "-I", "FORWARD", "1", "-j", "UPSPOT_FWD_ALLOW")
+	}
+
+	var rules [][]string
+	if hsCfg.ClientIsolation {
+		rules = append(rules, []string{"-t", "filter", "-A", "UPSPOT_FWD_ALLOW", "-i", apIface, "-o", apIface, "-j", "DROP"})
+	}
+	for _, mac := range pausedMACs {
+		rules = append(rules, []string{"-t", "filter", "-A", "UPSPOT_FWD_ALLOW", "-i", apIface, "-m", "mac", "--mac-source", mac, "-j", "DROP"})
+	}
+	for _, ip := range pausedIPs {
+		rules = append(rules, []string{"-t", "filter", "-A", "UPSPOT_FWD_ALLOW", "-o", apIface, "-d", ip, "-j", "DROP"})
+	}
+
+	switch hsCfg.MACFilterMode {
+	case config.MACFilterBlocklist:
+		for _, mac := range hsCfg.MACBlocklist {
+			rules = append(rules, []string{"-t", "filter", "-A", "UPSPOT_FWD_ALLOW", "-i", apIface, "-m", "mac", "--mac-source", mac, "-j", "DROP"})
+		}
+	case config.MACFilterAllowlist:
+		// Allowlisted MACs pass to forwarding rules below; everyone else on apIface is dropped.
+		_, _ = runner.Run(ctx, "iptables", "-t", "filter", "-N", "UPSPOT_MAC_ALLOW")
+		_, _ = runner.Run(ctx, "iptables", "-t", "filter", "-F", "UPSPOT_MAC_ALLOW")
+		for _, mac := range hsCfg.MACAllowlist {
+			_, _ = runner.Run(ctx, "iptables", "-t", "filter", "-A", "UPSPOT_MAC_ALLOW", "-m", "mac", "--mac-source", mac, "-j", "RETURN")
+		}
+		_, _ = runner.Run(ctx, "iptables", "-t", "filter", "-A", "UPSPOT_MAC_ALLOW", "-j", "DROP")
+		rules = append(rules, []string{"-t", "filter", "-A", "UPSPOT_FWD_ALLOW", "-i", apIface, "-j", "UPSPOT_MAC_ALLOW"})
+	}
+
+	if upstream != "" {
+		rules = append(rules,
+			[]string{"-t", "filter", "-A", "UPSPOT_FWD_ALLOW", "-i", apIface, "-o", upstream, "-j", "ACCEPT"},
+			[]string{"-t", "filter", "-A", "UPSPOT_FWD_ALLOW", "-i", upstream, "-o", apIface, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"},
+		)
+	}
+
+	for _, rule := range rules {
+		if _, err := runner.Run(ctx, "iptables", rule...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// KickStation forcibly deauthenticates a connected Wi-Fi station from apIface.
+func KickStation(ctx context.Context, runner execx.Runner, apIface, mac string) error {
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	if mac == "" {
+		return errors.New("mac cannot be empty")
+	}
+	_, err := runner.Run(ctx, "iw", "dev", apIface, "station", "del", mac)
+	return err
+}
+
 // CleanupHotspotFirewall removes Upspot INPUT/FORWARD/NAT rules cleanly.
 func CleanupHotspotFirewall(ctx context.Context, runner execx.Runner) {
 	for _, spec := range []struct {
@@ -597,12 +654,15 @@ func CleanupHotspotFirewall(ctx context.Context, runner execx.Runner) {
 	}{
 		{"iptables", "filter", "INPUT", "UPSPOT_IN"},
 		{"iptables", "filter", "FORWARD", "UPSPOT_FWD_ALLOW"},
+		{"iptables", "filter", "", "UPSPOT_MAC_ALLOW"},
 		{"iptables", "nat", "POSTROUTING", "UPSPOT_NAT"},
 		{"ip6tables", "filter", "FORWARD", "UPSPOT6_FWD_ALLOW"},
 	} {
-		for range 3 {
-			if _, err := runner.Run(ctx, spec.bin, "-t", spec.table, "-D", spec.hook, "-j", spec.chain); err != nil {
-				break
+		if spec.hook != "" {
+			for range 3 {
+				if _, err := runner.Run(ctx, spec.bin, "-t", spec.table, "-D", spec.hook, "-j", spec.chain); err != nil {
+					break
+				}
 			}
 		}
 		_, _ = runner.Run(ctx, spec.bin, "-t", spec.table, "-F", spec.chain)
@@ -700,6 +760,12 @@ func RenderHostapdConfig(cfg config.HotspotConfig, apIface string) string {
 	fmt.Fprintf(&b, "channel=%d\n", ch)
 	b.WriteString("ieee80211n=1\n")
 	b.WriteString("wmm_enabled=1\n")
+	if cfg.MaxClients > 0 {
+		fmt.Fprintf(&b, "max_num_sta=%d\n", cfg.MaxClients)
+	}
+	if cfg.ClientIsolation {
+		b.WriteString("ap_isolate=1\n")
+	}
 	fmt.Fprintf(&b, "ignore_broadcast_ssid=%d\n", hidden)
 	if cfg.Password != "" {
 		b.WriteString("auth_algs=1\n")
@@ -726,6 +792,9 @@ func RenderWPASupplicantAPConfig(cfg config.HotspotConfig, freqMHz int) string {
 	if cfg.Hidden {
 		b.WriteString("    ignore_broadcast_ssid=1\n")
 	}
+	if cfg.ClientIsolation {
+		b.WriteString("    ap_isolate=1\n")
+	}
 	if cfg.Password == "" {
 		b.WriteString("    key_mgmt=NONE\n")
 	} else {
@@ -749,12 +818,32 @@ func RenderDnsmasqConfig(cfg config.HotspotConfig, apIface, leaseFile string) st
 	}
 	b.WriteString("bind-interfaces\n")
 	b.WriteString("except-interface=lo\n")
-	if _, err := os.Stat("/run/systemd/resolve/resolv.conf"); err == nil {
+	if len(cfg.DNSServers) > 0 {
+		b.WriteString("no-resolv\n")
+		for _, s := range cfg.DNSServers {
+			fmt.Fprintf(&b, "server=%s\n", s)
+		}
+	} else if _, err := os.Stat("/run/systemd/resolve/resolv.conf"); err == nil {
 		b.WriteString("resolv-file=/run/systemd/resolve/resolv.conf\n")
 	}
 	fmt.Fprintf(&b, "dhcp-range=%s,%s,12h\n", cfg.DHCPRangeStart, cfg.DHCPRangeEnd)
+	if cfg.MaxClients > 0 {
+		fmt.Fprintf(&b, "dhcp-lease-max=%d\n", cfg.MaxClients)
+	}
 	fmt.Fprintf(&b, "dhcp-option=3,%s\n", cfg.GatewayIP)
 	fmt.Fprintf(&b, "dhcp-option=6,%s\n", cfg.GatewayIP)
+	for _, res := range cfg.DHCPReservations {
+		if res.Hostname != "" {
+			fmt.Fprintf(&b, "dhcp-host=%s,%s,%s\n", res.MAC, res.IP, res.Hostname)
+		} else {
+			fmt.Fprintf(&b, "dhcp-host=%s,%s\n", res.MAC, res.IP)
+		}
+	}
+	if cfg.MACFilterMode == config.MACFilterBlocklist {
+		for _, mac := range cfg.MACBlocklist {
+			fmt.Fprintf(&b, "dhcp-host=%s,ignore\n", mac)
+		}
+	}
 	fmt.Fprintf(&b, "dhcp-leasefile=%s\n", leaseFile)
 	b.WriteString("dhcp-authoritative\n")
 	return b.String()
@@ -853,6 +942,55 @@ func DetectDefaultUpstream(ctx context.Context, runner execx.Runner) (string, er
 		return "", errors.New("no default route device found")
 	}
 	return routes[0].Dev, nil
+}
+
+// ExternalAP describes a non-Upspot AP interface currently active on the host.
+type ExternalAP struct {
+	Interface string `json:"interface"`
+	SSID      string `json:"ssid,omitempty"`
+	Channel   int    `json:"channel,omitempty"`
+}
+
+// DetectExternalAPs inspects `iw dev` for any active `type AP` wireless interface.
+func DetectExternalAPs(ctx context.Context, runner execx.Runner) []ExternalAP {
+	devs, err := DetectWiFiDevices(ctx, runner)
+	if err != nil {
+		return nil
+	}
+	var out []ExternalAP
+	for _, d := range devs {
+		if d.Type == "AP" {
+			_, ch, _, _ := DetectWiFiChannel(ctx, runner, d.Name)
+			out = append(out, ExternalAP{
+				Interface: d.Name,
+				SSID:      d.SSID,
+				Channel:   ch,
+			})
+		}
+	}
+	return out
+}
+
+// RestartConcurrentAP restarts the AP process (and virtual interface) when upstream STA changes channel.
+func (m *Manager) RestartConcurrentAP(ctx context.Context) (RuntimeInfo, error) {
+	if !m.info.ConcurrentAP || m.info.BaseIface == "" {
+		return m.info, nil
+	}
+	if m.apCmd != nil && m.apCmd.Process != nil {
+		_ = m.apCmd.Process.Signal(os.Interrupt)
+		_, _ = m.apCmd.Process.Wait()
+		m.apCmd = nil
+	}
+	if m.dnsmasqCmd != nil && m.dnsmasqCmd.Process != nil {
+		_ = m.dnsmasqCmd.Process.Signal(os.Interrupt)
+		_, _ = m.dnsmasqCmd.Process.Wait()
+		m.dnsmasqCmd = nil
+	}
+	if m.createdVAP && m.info.HotspotIface != "" {
+		_, _ = m.runner.Run(ctx, "iw", "dev", m.info.HotspotIface, "del")
+		m.createdVAP = false
+	}
+	return m.startManagedAP(ctx, m.info.Backend, m.info.BaseIface, m.info.Upstream, true)
 }
 
 // WiFiDevice describes a wireless interface reported by `iw dev`.

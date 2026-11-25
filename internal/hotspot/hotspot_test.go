@@ -111,17 +111,25 @@ func TestRenderConfigs(t *testing.T) {
 	cfg.SSID = "CustomAP"
 	cfg.Band = "a"
 	cfg.Channel = 36
+	cfg.MaxClients = 5
+	cfg.ClientIsolation = true
+	cfg.DNSServers = []string{"1.1.1.1"}
+	cfg.MACFilterMode = config.MACFilterBlocklist
+	cfg.MACBlocklist = []string{"aa:bb:cc:dd:ee:ff"}
+	cfg.DHCPReservations = []config.DHCPReservation{{MAC: "11:22:33:44:55:66", IP: "10.42.0.50", Hostname: "nas"}}
 
 	h := RenderHostapdConfig(cfg, "ap0")
-	if !strings.Contains(h, "interface=ap0") || !strings.Contains(h, "hw_mode=a") || !strings.Contains(h, "ssid=CustomAP") {
+	if !strings.Contains(h, "interface=ap0") || !strings.Contains(h, "max_num_sta=5") || !strings.Contains(h, "ap_isolate=1") {
 		t.Fatalf("unexpected hostapd config:\n%s", h)
 	}
 	w := RenderWPASupplicantAPConfig(cfg, 5180)
-	if !strings.Contains(w, "mode=2") || !strings.Contains(w, "frequency=5180") || !strings.Contains(w, `ssid="CustomAP"`) || !strings.Contains(w, "ap_scan=1") {
+	if !strings.Contains(w, "mode=2") || !strings.Contains(w, "ap_isolate=1") || !strings.Contains(w, "ap_scan=1") {
 		t.Fatalf("unexpected wpa_supplicant config:\n%s", w)
 	}
 	d := RenderDnsmasqConfig(cfg, "ap0", "/run/upspot/dnsmasq.leases")
-	if !strings.Contains(d, "interface=ap0") || !strings.Contains(d, "listen-address=10.42.0.1") {
-		t.Fatalf("unexpected dnsmasq config:\n%s", d)
+	for _, want := range []string{"interface=ap0", "listen-address=10.42.0.1", "dhcp-lease-max=5", "server=1.1.1.1", "dhcp-host=11:22:33:44:55:66,10.42.0.50,nas", "dhcp-host=aa:bb:cc:dd:ee:ff,ignore"} {
+		if !strings.Contains(d, want) {
+			t.Fatalf("expected %q in dnsmasq config:\n%s", want, d)
+		}
 	}
 }

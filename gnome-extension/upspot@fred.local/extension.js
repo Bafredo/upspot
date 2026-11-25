@@ -8,6 +8,7 @@ import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js'
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const STATE_PATH = '/run/upspot/state.json';
+const CONTROL_SOCK_PATH = '/run/upspot/control.sock';
 
 function configPath() {
     return GLib.build_filenamev([GLib.get_user_config_dir(), 'upspot', 'upspot.json']);
@@ -51,6 +52,10 @@ function isPidAlive(pid) {
     return GLib.file_test(`/proc/${pid}`, GLib.FileTest.EXISTS);
 }
 
+function hasControlSocket() {
+    return GLib.file_test(CONTROL_SOCK_PATH, GLib.FileTest.EXISTS);
+}
+
 const UpspotToggle = GObject.registerClass(
 class UpspotToggle extends QuickSettings.QuickMenuToggle {
     _init() {
@@ -69,6 +74,10 @@ class UpspotToggle extends QuickSettings.QuickMenuToggle {
 
         this._infoItem = new PopupMenu.PopupMenuItem('Status: Stopped', { reactive: false });
         this.menu.addMenuItem(this._infoItem);
+
+        this._isolationItem = new PopupMenu.PopupSwitchMenuItem('Client Isolation', false);
+        this._isolationItem.connect('toggled', (_item, state) => this._toggleIsolation(state));
+        this.menu.addMenuItem(this._isolationItem);
 
         this._clientsSection = new PopupMenu.PopupMenuSection();
         this.menu.addMenuItem(this._clientsSection);
@@ -110,11 +119,15 @@ class UpspotToggle extends QuickSettings.QuickMenuToggle {
         const cfg = readJsonFile(configPath());
         this._markActivePreset(running ? st : cfg);
 
+        const isoState = running ? !!st.client_isolation : !!cfg?.hotspot?.client_isolation;
+        this._isolationItem.setToggleState(isoState);
+
         if (running) {
             const hs = st.hotspot || {};
             const clients = st.clients || [];
+            const cap = st.max_clients > 0 ? `/${st.max_clients}` : '';
             const modeTag = `${st.downstream?.mode || '?'}/${st.upstream?.mode || '?'}`;
-            this.subtitle = `${clients.length} client${clients.length === 1 ? '' : 's'} · ${modeTag}`;
+            this.subtitle = `${clients.length}${cap} client${clients.length === 1 ? '' : 's'} · ${modeTag}`;
             this._infoItem.label.text =
                 `${hs.ssid || 'Upspot'} (${hs.hotspot_iface || '-'} → ${hs.upstream_iface || '-'}${hs.concurrent_ap ? ' [STA+AP]' : ''})`;
             this._rebuildClients(clients);
@@ -156,9 +169,23 @@ class UpspotToggle extends QuickSettings.QuickMenuToggle {
             const os = c.classification?.os || 'unknown';
             const dRule = `${c.downstream?.op || '-'}:${c.downstream?.value ?? 0}`;
             const uRule = `${c.upstream?.op || '-'}:${c.upstream?.value ?? 0}`;
-            const row = new PopupMenu.PopupMenuItem(`${name} · ${os} (D:${dRule} U:${uRule})`, { reactive: false });
-            row.add_style_class_name('upspot-client-item');
-            this._clientsSection.addMenuItem(row);
+            const pauseLabel = c.paused ? ' [PAUSED]' : '';
+            const sub = new PopupMenu.PopupSubMenuMenuItem(`${name} · ${os}${pauseLabel} (${dRule}/${uRule})`);
+            sub.add_style_class_name('upspot-client-item');
+
+            const pauseItem = new PopupMenu.PopupMenuItem(c.paused ? 'Resume Internet' : 'Pause Internet');
+            pauseItem.connect('activate', () => this._runControl(c.paused ? ['unpause', c.mac] : ['pause', c.mac]));
+            sub.menu.addMenuItem(pauseItem);
+
+            const kickItem = new PopupMenu.PopupMenuItem('Kick Device');
+            kickItem.connect('activate', () => this._runControl(['kick', c.mac]));
+            sub.menu.addMenuItem(kickItem);
+
+            const blockItem = new PopupMenu.PopupMenuItem('Block MAC');
+            blockItem.connect('activate', () => this._runControl(['block', c.mac]));
+            sub.menu.addMenuItem(blockItem);
+
+            this._clientsSection.addMenuItem(sub);
         }
     }
 
@@ -189,6 +216,9 @@ class UpspotToggle extends QuickSettings.QuickMenuToggle {
                     dhcp_range_end: '10.42.0.250',
                     enable_ip_forward: true,
                     nat_masquerade: true,
+                    max_clients: 0,
+                    mac_filter_mode: 'disabled',
+                    client_isolation: false,
                 },
                 ttl: {
                     driver: 'auto',
@@ -204,11 +234,37 @@ class UpspotToggle extends QuickSettings.QuickMenuToggle {
                     poll_interval_sec: 2,
                     client_stale_sec: 600,
                 },
-                state: { dir: '/run/upspot' },
+                state: { dir: '/run/upspot', notifications: true },
             };
             writeJsonFile(path, cfg);
         }
         return path;
+    }
+
+    _runControl(args) {
+        const bin = findBinary('upspot');
+        if (!bin) {
+            Main.notify('Upspot', 'upspot CLI binary not found.');
+            return;
+        }
+        try {
+            const proc = Gio.Subprocess.new(
+                [bin, ...args],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
+            );
+            proc.communicate_utf8_async(null, null, (p, res) => {
+                try {
+                    const [, , stderr] = p.communicate_utf8_finish(res);
+                    if (!p.get_successful() && stderr)
+                        Main.notify('Upspot Error', stderr.trim());
+                } catch (e) {
+                    Main.notify('Upspot Error', String(e));
+                }
+                this.refresh();
+            });
+        } catch (e) {
+            Main.notify('Upspot Error', String(e));
+        }
     }
 
     _runPkexec(args, onDone) {
@@ -246,11 +302,27 @@ class UpspotToggle extends QuickSettings.QuickMenuToggle {
 
     _startDaemon() {
         const cfgPath = this._ensureConfig();
-        this._runPkexec(['start', '-detach', '-config', cfgPath]);
+        this._runPkexec(['start', '-replace', '-detach', '-config', cfgPath]);
     }
 
     _stopDaemon() {
         this._runPkexec(['stop', '-force']);
+    }
+
+    _toggleIsolation(enabled) {
+        const path = this._ensureConfig();
+        const cfg = readJsonFile(path) || {};
+        cfg.hotspot = cfg.hotspot || {};
+        cfg.hotspot.client_isolation = !!enabled;
+        writeJsonFile(path, cfg);
+
+        if (this._running && hasControlSocket()) {
+            this._runControl(['reload', '-config', path]);
+        } else if (this._running) {
+            this._runPkexec(['start', '-replace', '-detach', '-config', path]);
+        } else {
+            this.refresh();
+        }
     }
 
     _applyPreset(preset) {
@@ -281,7 +353,9 @@ class UpspotToggle extends QuickSettings.QuickMenuToggle {
         }
         writeJsonFile(path, cfg);
 
-        if (this._running) {
+        if (this._running && hasControlSocket()) {
+            this._runControl(['reload', '-config', path]);
+        } else if (this._running) {
             this._runPkexec(['start', '-replace', '-detach', '-config', path]);
         } else {
             this.refresh();
