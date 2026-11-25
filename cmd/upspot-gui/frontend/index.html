@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Upspot — Hotspot & TTL Control</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge">U</div>
+        <div>
+          <h1>Upspot</h1>
+          <p class="subtitle">Concurrent Wi-Fi Hotspot &amp; Per-Client TTL Engine</p>
+        </div>
+      </div>
+
+      <div class="status-controls">
+        <span id="status-pill" class="pill pill-stopped">STOPPED</span>
+        <button id="btn-start" class="btn btn-primary">Start Hotspot</button>
+        <button id="btn-restart" class="btn btn-secondary hidden">Apply &amp; Restart</button>
+        <button id="btn-stop" class="btn btn-danger hidden">Stop</button>
+      </div>
+    </header>
+
+    <section class="summary-grid">
+      <div class="card stat-card">
+        <span class="label">Network &amp; Radio</span>
+        <strong id="stat-ssid">Upspot-AP</strong>
+        <small id="stat-radio">Idle</small>
+      </div>
+      <div class="card stat-card">
+        <span class="label">Upstream Source</span>
+        <strong id="stat-upstream">-</strong>
+        <small id="stat-concurrent">Auto concurrent Wi-Fi + AP</small>
+      </div>
+      <div class="card stat-card">
+        <span class="label">Downstream (To Clients)</span>
+        <strong id="stat-down">increment (+1)</strong>
+        <small id="stat-driver">Netfilter: auto</small>
+      </div>
+      <div class="card stat-card">
+        <span class="label">Upstream (From Clients)</span>
+        <strong id="stat-up">os-match</strong>
+        <small id="stat-clients">0 connected devices</small>
+      </div>
+    </section>
+
+    <section class="preset-bar card">
+      <span class="preset-label">Quick TTL Presets:</span>
+      <button class="btn btn-chip" data-preset="default">Down +1 · Up OS-Match</button>
+      <button class="btn btn-chip" data-preset="os-match">OS-Match Both (64/128/255)</button>
+      <button class="btn btn-chip" data-preset="increment">Increment +1 Both</button>
+      <span id="toast" class="toast"></span>
+    </section>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="clients">Connected Clients</button>
+      <button class="tab" data-tab="hotspot">Hotspot &amp; Concurrent Wi-Fi</button>
+      <button class="tab" data-tab="ttl">TTL &amp; OS Rules</button>
+      <button class="tab" data-tab="tools">Classifier &amp; Diagnostics</button>
+    </nav>
+
+    <main class="tab-panels">
+      <!-- CLIENTS PANEL -->
+      <section id="tab-clients" class="panel active card">
+        <div class="panel-header">
+          <h2>Connected Clients</h2>
+          <button id="btn-refresh" class="btn btn-secondary btn-sm">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>IP Address</th>
+                <th>MAC / Hostname</th>
+                <th>Detected OS</th>
+                <th>Obs TTL</th>
+                <th>Downstream</th>
+                <th>Upstream</th>
+                <th>Packets (Down / Up)</th>
+                <th>Override</th>
+              </tr>
+            </thead>
+            <tbody id="clients-tbody">
+              <tr><td colspan="8" class="muted center">Start the hotspot to see live connected devices.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- HOTSPOT CONFIG PANEL -->
+      <section id="tab-hotspot" class="panel card">
+        <div class="panel-header">
+          <h2>Hotspot &amp; Concurrent Wi-Fi Settings</h2>
+          <button id="btn-save-hs" class="btn btn-primary btn-sm">Save Config</button>
+        </div>
+        <div class="form-grid">
+          <label>SSID
+            <input id="hs-ssid" type="text" />
+          </label>
+          <label>WPA2 Password (8-63 chars, empty = open)
+            <input id="hs-password" type="password" />
+          </label>
+          <label>Backend
+            <select id="hs-backend">
+              <option value="auto">auto (concurrent Wi-Fi when on Wi-Fi)</option>
+              <option value="wpa_supplicant">wpa_supplicant (AP / concurrent ap0)</option>
+              <option value="hostapd">hostapd (AP / concurrent ap0)</option>
+              <option value="nmcli">nmcli (dedicated Wi-Fi interface)</option>
+              <option value="attach">attach (existing hotspot iface)</option>
+            </select>
+          </label>
+          <label>Wi-Fi / Hotspot Interface (blank = auto)
+            <input id="hs-iface" type="text" placeholder="wlp0s20f3" />
+          </label>
+          <label>Upstream Interface (blank = auto default route)
+            <input id="hs-upstream" type="text" placeholder="wlp0s20f3 or enp0s31f6" />
+          </label>
+          <label>Virtual AP Interface Name
+            <input id="hs-vap-name" type="text" placeholder="ap0" />
+          </label>
+          <label>Band
+            <select id="hs-band">
+              <option value="bg">2.4 GHz (bg)</option>
+              <option value="a">5 GHz (a)</option>
+            </select>
+          </label>
+          <label>Channel
+            <input id="hs-channel" type="number" min="1" max="165" />
+          </label>
+          <label>Subnet CIDR
+            <input id="hs-subnet" type="text" />
+          </label>
+          <label>Gateway IP
+            <input id="hs-gateway" type="text" />
+          </label>
+          <label>DHCP Start
+            <input id="hs-dhcp-start" type="text" />
+          </label>
+          <label>DHCP End
+            <input id="hs-dhcp-end" type="text" />
+          </label>
+        </div>
+        <div class="checks-row">
+          <label class="check"><input id="hs-auto-share" type="checkbox" /> Auto-share Wi-Fi (concurrent STA+AP when upstream is Wi-Fi)</label>
+          <label class="check"><input id="hs-virtual-ap" type="checkbox" /> Always force virtual AP (<code>ap0</code>)</label>
+          <label class="check"><input id="hs-nat" type="checkbox" /> Enable NAT Masquerade</label>
+          <label class="check"><input id="hs-hidden" type="checkbox" /> Hidden SSID</label>
+        </div>
+      </section>
+
+      <!-- TTL RULES PANEL -->
+      <section id="tab-ttl" class="panel card">
+        <div class="panel-header">
+          <h2>TTL / Hop-Limit &amp; OS Matching Rules</h2>
+          <button id="btn-save-ttl" class="btn btn-primary btn-sm">Save Config</button>
+        </div>
+        <div class="split-2">
+          <div class="subcard">
+            <h3>Downstream (Returning to Clients)</h3>
+            <label class="check"><input id="down-enabled" type="checkbox" /> Enabled</label>
+            <label>Mode
+              <select id="down-mode">
+                <option value="increment">increment (+N)</option>
+                <option value="os-match">os-match (64/128/255)</option>
+                <option value="fixed">fixed</option>
+                <option value="passthrough">passthrough</option>
+              </select>
+            </label>
+            <label>Increment Value (+N)
+              <input id="down-inc" type="number" min="1" max="255" />
+            </label>
+            <label>Fixed TTL
+              <input id="down-fixed" type="number" min="1" max="255" />
+            </label>
+            <label>TTL Offset (added to OS/Fixed TTL)
+              <input id="down-offset" type="number" min="-254" max="254" />
+            </label>
+          </div>
+
+          <div class="subcard">
+            <h3>Upstream (From Clients to Internet)</h3>
+            <label class="check"><input id="up-enabled" type="checkbox" /> Enabled</label>
+            <label>Mode
+              <select id="up-mode">
+                <option value="os-match">os-match (64/128/255)</option>
+                <option value="increment">increment (+N)</option>
+                <option value="fixed">fixed</option>
+                <option value="passthrough">passthrough</option>
+              </select>
+            </label>
+            <label>Increment Value (+N)
+              <input id="up-inc" type="number" min="1" max="255" />
+            </label>
+            <label>Fixed TTL
+              <input id="up-fixed" type="number" min="1" max="255" />
+            </label>
+            <label>TTL Offset (added to OS/Fixed TTL)
+              <input id="up-offset" type="number" min="-254" max="254" />
+            </label>
+          </div>
+        </div>
+
+        <div class="form-grid" style="margin-top: 14px;">
+          <label>Well-Accepted OS TTLs (CSV)
+            <input id="ttl-well" type="text" placeholder="64, 128, 255" />
+          </label>
+          <label>Snap Strategy
+            <select id="ttl-snap">
+              <option value="nearest">nearest</option>
+              <option value="ceil">ceil (round up)</option>
+              <option value="floor">floor (round down)</option>
+            </select>
+          </label>
+          <label>Fallback TTL
+            <input id="ttl-fallback" type="number" min="1" max="255" />
+          </label>
+          <label>Netfilter Driver
+            <select id="ttl-driver">
+              <option value="auto">auto (iptables xt_HL / nft)</option>
+              <option value="iptables">iptables / ip6tables</option>
+              <option value="nft">nftables (set/fixed only)</option>
+            </select>
+          </label>
+        </div>
+        <div class="checks-row">
+          <label class="check"><input id="ttl-preserve1" type="checkbox" /> Preserve TTL=1 across forwarding</label>
+          <label class="check"><input id="ttl-ipv4" type="checkbox" /> IPv4 TTL</label>
+          <label class="check"><input id="ttl-ipv6" type="checkbox" /> IPv6 Hop Limit</label>
+          <label class="check"><input id="ttl-sniffer" type="checkbox" /> Passive Packet Sniffer (AF_PACKET)</label>
+        </div>
+      </section>
+
+      <!-- SIMULATOR & DIAGNOSTICS PANEL -->
+      <section id="tab-tools" class="panel card">
+        <div class="split-2">
+          <div class="subcard">
+            <h3>OS &amp; TTL Simulator</h3>
+            <div class="form-grid-1">
+              <label>Observed Packet TTL
+                <input id="sim-ttl" type="number" value="118" min="0" max="255" />
+              </label>
+              <label>DHCP Vendor Class (Opt 60)
+                <input id="sim-vendor" type="text" placeholder="e.g. MSFT 5.0 or android-dhcp-14" />
+              </label>
+              <label>Hostname
+                <input id="sim-host" type="text" placeholder="e.g. iPhone or DESKTOP-123" />
+              </label>
+              <button id="btn-sim" class="btn btn-primary btn-sm">Simulate</button>
+            </div>
+            <pre id="sim-out" class="code-box">Run a simulation to preview OS detection and TTL actions.</pre>
+          </div>
+
+          <div class="subcard">
+            <h3>System Readiness &amp; Logs</h3>
+            <pre id="doctor-out" class="code-box">Loading diagnostics...</pre>
+            <h4 style="margin: 10px 0 6px;">Daemon Log</h4>
+            <pre id="log-out" class="code-box log-box">(no daemon log yet)</pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

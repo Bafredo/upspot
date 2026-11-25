@@ -1,0 +1,8 @@
+# Compiled binaries
+/upspot
+/upspot-gui
+
+# Local config & runtime artifacts
+upspot.json
+*.log
+*.tmp

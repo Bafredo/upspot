@@ -1,0 +1,68 @@
+{
+  "hotspot": {
+    "backend": "auto",
+    "interface": "",
+    "upstream": "",
+    "virtual_ap": false,
+    "auto_share_wifi": true,
+    "virtual_ap_name": "ap0",
+    "ssid": "Upspot-AP",
+    "password": "upspot1234",
+    "band": "bg",
+    "channel": 6,
+    "hidden": false,
+    "subnet_cidr": "10.42.0.0/24",
+    "gateway_ip": "10.42.0.1",
+    "dhcp_range_start": "10.42.0.10",
+    "dhcp_range_end": "10.42.0.250",
+    "lease_file": "",
+    "enable_ip_forward": true,
+    "nat_masquerade": true
+  },
+  "ttl": {
+    "driver": "auto",
+    "ipv4": true,
+    "ipv6": true,
+    "preserve_ttl1": true,
+    "downstream": {
+      "enabled": true,
+      "mode": "increment",
+      "increment_value": 1,
+      "fixed_ttl": 64,
+      "ttl_offset": 0
+    },
+    "upstream": {
+      "enabled": true,
+      "mode": "os-match",
+      "increment_value": 1,
+      "fixed_ttl": 64,
+      "ttl_offset": 0
+    },
+    "well_accepted_ttls": [64, 128, 255],
+    "snap_strategy": "nearest",
+    "fallback_ttl": 64,
+    "os_ttl_map": {
+      "linux": 64,
+      "android": 64,
+      "ios": 64,
+      "macos": 64,
+      "freebsd": 64,
+      "windows": 128,
+      "openbsd": 255,
+      "solaris": 255,
+      "cisco": 255
+    },
+    "client_overrides": [
+      {
+        "match_hostname": "workstation-win",
+        "os": "windows"
+      }
+    ],
+    "sniffer_enabled": true,
+    "poll_interval_sec": 2,
+    "client_stale_sec": 600
+  },
+  "state": {
+    "dir": "/run/upspot"
+  }
+}
