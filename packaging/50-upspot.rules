@@ -1,0 +1,10 @@
+// Allow active local admin/network-admin users to manage Upspot without repeated password prompts.
+polkit.addRule(function(action, subject) {
+    if ((action.id == "com.upspot.control" ||
+         (action.id == "org.freedesktop.systemd1.manage-units" &&
+          action.lookup("unit") == "upspot.service")) &&
+        subject.local && subject.active &&
+        (subject.isInGroup("sudo") || subject.isInGroup("adm") || subject.isInGroup("netdev") || subject.isInGroup("admin"))) {
+        return polkit.Result.YES;
+    }
+});

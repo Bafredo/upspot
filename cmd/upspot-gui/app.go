@@ -35,6 +35,7 @@ type InterfaceInfo struct {
 type DashboardPayload struct {
 	Running            bool                 `json:"running"`
 	ControlSocketReady bool                 `json:"control_socket_ready"`
+	PasswordlessReady  bool                 `json:"passwordless_ready"`
 	UptimeSec          int64                `json:"uptime_sec"`
 	State              daemon.State         `json:"state"`
 	ExternalAPs        []hotspot.ExternalAP `json:"external_aps"`
@@ -133,6 +134,7 @@ func (a *App) GetDashboard() (DashboardPayload, error) {
 	return DashboardPayload{
 		Running:            running,
 		ControlSocketReady: ctlReady,
+		PasswordlessReady:  isPasswordlessConfigured(),
 		UptimeSec:          uptimeSec,
 		State:              st,
 		ExternalAPs:        extAPs,
@@ -526,7 +528,72 @@ func (a *App) ClassifyPreview(ttl int, vendor, hostname, downMode, upMode string
 	}, nil
 }
 
+// EnablePasswordlessAccess installs /usr/local/bin/upspot + Polkit policy & rule via one pkexec prompt.
+func (a *App) EnablePasswordlessAccess() (DashboardPayload, error) {
+	bin, err := findUpspotBinary()
+	if err != nil {
+		return DashboardPayload{}, err
+	}
+	script := `set -e
+install -m 0755 "` + bin + `" /usr/local/bin/upspot
+cat <<'EOF' > /usr/share/polkit-1/actions/com.upspot.policy
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Upspot</vendor>
+  <action id="com.upspot.control">
+    <description>Manage Upspot Wi-Fi Hotspot and TTL Engine</description>
+    <message>Authentication is required to manage the Upspot hotspot.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/upspot</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+</policyconfig>
+EOF
+mkdir -p /etc/polkit-1/rules.d
+cat <<'EOF' > /etc/polkit-1/rules.d/50-upspot.rules
+polkit.addRule(function(action, subject) {
+    if ((action.id == "com.upspot.control" ||
+         (action.id == "org.freedesktop.systemd1.manage-units" &&
+          action.lookup("unit") == "upspot.service")) &&
+        subject.local && subject.active &&
+        (subject.isInGroup("sudo") || subject.isInGroup("adm") || subject.isInGroup("netdev") || subject.isInGroup("admin"))) {
+        return polkit.Result.YES;
+    }
+});
+EOF
+systemctl restart polkit 2>/dev/null || true
+`
+	if err := runPrivileged("/bin/sh", "-c", script); err != nil {
+		return DashboardPayload{}, err
+	}
+	return a.GetDashboard()
+}
+
+func isPasswordlessConfigured() bool {
+	if _, err := os.Stat("/usr/local/bin/upspot"); err != nil {
+		return false
+	}
+	if _, err := os.Stat("/usr/share/polkit-1/actions/com.upspot.policy"); err != nil {
+		return false
+	}
+	if _, err := os.Stat("/etc/polkit-1/rules.d/50-upspot.rules"); err != nil {
+		return false
+	}
+	return true
+}
+
 func findUpspotBinary() (string, error) {
+	// Prefer /usr/local/bin/upspot when Polkit policy is installed so pkexec matches com.upspot.control.
+	if _, err := os.Stat("/usr/share/polkit-1/actions/com.upspot.policy"); err == nil {
+		if st, err := os.Stat("/usr/local/bin/upspot"); err == nil && !st.IsDir() {
+			return "/usr/local/bin/upspot", nil
+		}
+	}
 	if exe, err := os.Executable(); err == nil {
 		sib := filepath.Join(filepath.Dir(exe), "upspot")
 		if st, err := os.Stat(sib); err == nil && !st.IsDir() {

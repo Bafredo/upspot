@@ -39,7 +39,7 @@ function showBanner(msg, kind = 'info') {
 }
 
 function setBusy(busy) {
-  for (const id of ['btn-start', 'btn-stop', 'btn-restart', 'btn-apply-live', 'btn-save-hs', 'btn-save-ttl', 'btn-save-access', 'btn-save-osmap']) {
+  for (const id of ['btn-start', 'btn-stop', 'btn-restart', 'btn-apply-live', 'btn-save-hs', 'btn-save-ttl', 'btn-save-access', 'btn-save-osmap', 'btn-grant-access']) {
     const el = $(id);
     if (el) el.disabled = busy;
   }
@@ -425,6 +425,9 @@ function renderDashboard(dash) {
   const hs = st.hotspot || dash.config?.hotspot || {};
   const clients = st.clients || [];
   const maxClients = dash.running ? (st.max_clients || 0) : (dash.config?.hotspot?.max_clients || 0);
+
+  // One-time passwordless Polkit access banner
+  $('polkit-banner').classList.toggle('hidden', !!dash.passwordless_ready);
 
   // External AP Banner
   const extBanner = $('external-ap-banner');
@@ -866,6 +869,20 @@ function wireUI() {
     if (e.target === $('drawer-backdrop')) closeDrawer();
   });
   $('btn-add-ov-open').addEventListener('click', openNewOverrideDrawer);
+
+  $('btn-grant-access').addEventListener('click', async () => {
+    try {
+      setBusy(true);
+      showBanner('Requesting one-time admin authorization to install Polkit policy...', 'info');
+      const dash = await api().EnablePasswordlessAccess();
+      renderDashboard(dash);
+      showBanner('Passwordless Polkit access enabled! Future actions will not prompt.', 'ok');
+    } catch (e) {
+      showBanner(String(e), 'err');
+    } finally {
+      setBusy(false);
+    }
+  });
 
   $('btn-attach-ext').addEventListener('click', async () => {
     const iface = $('external-ap-banner').dataset.iface;

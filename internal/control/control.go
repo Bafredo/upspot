@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -161,10 +162,32 @@ func CheckPeerCred(conn net.Conn, authorizedUID int) error {
 		return credErr
 	}
 	uid := int(cred.Uid)
-	if uid == 0 || uid == os.Geteuid() || (authorizedUID >= 0 && uid == authorizedUID) {
+	if uid == 0 || uid == os.Geteuid() || (authorizedUID >= 0 && uid == authorizedUID) || isAdminGroupUser(uid) {
 		return nil
 	}
 	return fmt.Errorf("unauthorized peer uid %d", uid)
+}
+
+func isAdminGroupUser(uid int) bool {
+	u, err := user.LookupId(strconv.Itoa(uid))
+	if err != nil {
+		return false
+	}
+	gids, err := u.GroupIds()
+	if err != nil {
+		return false
+	}
+	for _, gid := range gids {
+		grp, err := user.LookupGroupId(gid)
+		if err != nil {
+			continue
+		}
+		switch grp.Name {
+		case "sudo", "adm", "netdev", "wheel", "admin":
+			return true
+		}
+	}
+	return false
 }
 
 // StartWithPeerAuth wraps Start and enforces CheckPeerCred on every accepted Unix connection.

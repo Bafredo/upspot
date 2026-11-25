@@ -15,6 +15,10 @@ function configPath() {
 }
 
 function findBinary(name) {
+    if (name === 'upspot' && GLib.file_test('/usr/share/polkit-1/actions/com.upspot.policy', GLib.FileTest.EXISTS)) {
+        if (GLib.file_test('/usr/local/bin/upspot', GLib.FileTest.IS_EXECUTABLE))
+            return '/usr/local/bin/upspot';
+    }
     const candidates = [
         GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', name]),
         `/usr/local/bin/${name}`,
