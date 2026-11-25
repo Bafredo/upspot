@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -18,15 +20,28 @@ import (
 	"upspot/internal/hotspot"
 )
 
+// InterfaceInfo describes an available network interface for dropdown selectors.
+type InterfaceInfo struct {
+	Name      string `json:"name"`
+	Kind      string `json:"kind"` // wifi, ethernet, virtual, other
+	OperState string `json:"oper_state"`
+	MAC       string `json:"mac,omitempty"`
+	IsDefault bool   `json:"is_default"`
+}
+
 // DashboardPayload bundles live daemon status, persisted config, system diagnostics, and logs.
 type DashboardPayload struct {
-	Running    bool                 `json:"running"`
-	State      daemon.State         `json:"state"`
-	Config     config.Config        `json:"config"`
-	ConfigPath string               `json:"config_path"`
-	Doctor     hotspot.DoctorReport `json:"doctor"`
-	LogTail    string               `json:"log_tail"`
-	UpspotBin  string               `json:"upspot_bin"`
+	Running        bool                 `json:"running"`
+	UptimeSec      int64                `json:"uptime_sec"`
+	State          daemon.State         `json:"state"`
+	Config         config.Config        `json:"config"`
+	ConfigPath     string               `json:"config_path"`
+	Doctor         hotspot.DoctorReport `json:"doctor"`
+	Interfaces     []InterfaceInfo      `json:"interfaces"`
+	LogTail        string               `json:"log_tail"`
+	APLogTail      string               `json:"ap_log_tail"`
+	DnsmasqLogTail string               `json:"dnsmasq_log_tail"`
+	UpspotBin      string               `json:"upspot_bin"`
 }
 
 // ClassifyResult is returned by the GUI's offline TTL/OS simulator.
@@ -39,13 +54,14 @@ type ClassifyResult struct {
 // App exposes Upspot controls to the Wails frontend.
 type App struct {
 	ctx        context.Context
-	runner     execx.OSRunner
+	runner     execx.Runner
 	configPath string
 }
 
 // NewApp constructs the Wails App controller.
 func NewApp() *App {
 	return &App{
+		runner:     execx.OSRunner{},
 		configPath: config.DefaultUserConfigPath(),
 	}
 }
@@ -67,33 +83,86 @@ func (a *App) loadOrDefaultConfig() config.Config {
 	return cfg
 }
 
-// GetDashboard fetches live hotspot state, active clients, saved configuration, and diagnostics.
+// GetDashboard fetches live hotspot state, active clients, saved configuration, interfaces, and logs.
 func (a *App) GetDashboard() (DashboardPayload, error) {
 	cfg := a.loadOrDefaultConfig()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
 	doc := hotspot.Doctor(ctx, a.runner)
+	ifaces := a.listInterfaces(ctx, doc.WiFiInterfaces, doc.DefaultUpstream)
 	bin, _ := findUpspotBinary()
 
 	var st daemon.State
 	running := false
+	var uptimeSec int64
 	if s, err := daemon.ReadState(cfg.State.Dir); err == nil && s.PID > 0 && isPIDAlive(s.PID) {
 		running = true
 		st = s
+		if !s.StartedAt.IsZero() {
+			uptimeSec = int64(time.Since(s.StartedAt).Seconds())
+			if uptimeSec < 0 {
+				uptimeSec = 0
+			}
+		}
 	}
 
-	logTail := readTail(filepath.Join(cfg.State.Dir, "upspot.log"), 4000)
-
 	return DashboardPayload{
-		Running:    running,
-		State:      st,
-		Config:     cfg,
-		ConfigPath: a.configPath,
-		Doctor:     doc,
-		LogTail:    logTail,
-		UpspotBin:  bin,
+		Running:        running,
+		UptimeSec:      uptimeSec,
+		State:          st,
+		Config:         cfg,
+		ConfigPath:     a.configPath,
+		Doctor:         doc,
+		Interfaces:     ifaces,
+		LogTail:        readTail(filepath.Join(cfg.State.Dir, "upspot.log"), 6000),
+		APLogTail:      readTail(filepath.Join(cfg.State.Dir, "ap.log"), 6000),
+		DnsmasqLogTail: readTail(filepath.Join(cfg.State.Dir, "dnsmasq.log"), 6000),
+		UpspotBin:      bin,
 	}, nil
+}
+
+func (a *App) listInterfaces(ctx context.Context, wifiList []string, defaultUpstream string) []InterfaceInfo {
+	res, err := a.runner.Run(ctx, "ip", "-j", "link", "show")
+	if err != nil {
+		return nil
+	}
+	var links []struct {
+		IfName    string `json:"ifname"`
+		OperState string `json:"operstate"`
+		Address   string `json:"address"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &links); err != nil {
+		return nil
+	}
+
+	var out []InterfaceInfo
+	for _, l := range links {
+		if l.IfName == "lo" || strings.HasPrefix(l.IfName, "veth") || strings.HasPrefix(l.IfName, "br-") || l.IfName == "docker0" {
+			continue
+		}
+		kind := "other"
+		switch {
+		case slices.Contains(wifiList, l.IfName):
+			if l.IfName == "ap0" {
+				kind = "virtual"
+			} else {
+				kind = "wifi"
+			}
+		case strings.HasPrefix(l.IfName, "wl"):
+			kind = "wifi"
+		case strings.HasPrefix(l.IfName, "en") || strings.HasPrefix(l.IfName, "eth") || strings.HasPrefix(l.IfName, "usb"):
+			kind = "ethernet"
+		}
+		out = append(out, InterfaceInfo{
+			Name:      l.IfName,
+			Kind:      kind,
+			OperState: strings.ToLower(l.OperState),
+			MAC:       strings.ToLower(l.Address),
+			IsDefault: l.IfName == defaultUpstream,
+		})
+	}
+	return out
 }
 
 // SaveConfig validates and persists configuration to ~/.config/upspot/upspot.json.
@@ -110,19 +179,16 @@ func (a *App) SaveConfig(cfg config.Config) (config.Config, error) {
 
 // StartHotspot saves cfg and starts the privileged hotspot daemon via pkexec (or directly if root).
 func (a *App) StartHotspot(cfg config.Config) (DashboardPayload, error) {
-	saved, err := a.SaveConfig(cfg)
-	if err != nil {
+	if _, err := a.SaveConfig(cfg); err != nil {
 		return DashboardPayload{}, err
 	}
 	bin, err := findUpspotBinary()
 	if err != nil {
 		return DashboardPayload{}, err
 	}
-
 	if err := runPrivileged(bin, "start", "-replace", "-detach", "-config", a.configPath); err != nil {
 		return DashboardPayload{}, err
 	}
-	_ = saved
 	return a.GetDashboard()
 }
 
@@ -209,7 +275,7 @@ func (a *App) AddClientOverride(mac, ip, hostname, osName string, downTTL, upTTL
 
 	replaced := false
 	for i, cur := range cfg.TTL.ClientOverrides {
-		if (mac != "" && cur.MatchMAC == mac) || (mac == "" && ip != "" && cur.MatchIP == ip) {
+		if (mac != "" && cur.MatchMAC == mac) || (mac == "" && ip != "" && cur.MatchIP == ip) || (mac == "" && ip == "" && hostname != "" && cur.MatchHostname == hostname) {
 			cfg.TTL.ClientOverrides[i] = ov
 			replaced = true
 			break
@@ -218,6 +284,23 @@ func (a *App) AddClientOverride(mac, ip, hostname, osName string, downTTL, upTTL
 	if !replaced {
 		cfg.TTL.ClientOverrides = append(cfg.TTL.ClientOverrides, ov)
 	}
+	return a.SaveConfig(cfg)
+}
+
+// DeleteClientOverride removes a per-client override by slice index.
+func (a *App) DeleteClientOverride(index int) (config.Config, error) {
+	cfg := a.loadOrDefaultConfig()
+	if index < 0 || index >= len(cfg.TTL.ClientOverrides) {
+		return cfg, fmt.Errorf("override index %d out of range", index)
+	}
+	cfg.TTL.ClientOverrides = slices.Delete(cfg.TTL.ClientOverrides, index, index+1)
+	return a.SaveConfig(cfg)
+}
+
+// UpdateOSTTLMap updates the custom OS-to-TTL mapping and persists config.
+func (a *App) UpdateOSTTLMap(osMap map[string]int) (config.Config, error) {
+	cfg := a.loadOrDefaultConfig()
+	cfg.TTL.OSTTLMap = osMap
 	return a.SaveConfig(cfg)
 }
 
