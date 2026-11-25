@@ -554,8 +554,8 @@ cat <<'EOF' > /usr/share/polkit-1/actions/com.upspot.policy
   </action>
 </policyconfig>
 EOF
-mkdir -p /etc/polkit-1/rules.d
-cat <<'EOF' > /etc/polkit-1/rules.d/50-upspot.rules
+mkdir -p /usr/share/polkit-1/rules.d
+cat <<'EOF' > /usr/share/polkit-1/rules.d/50-upspot.rules
 polkit.addRule(function(action, subject) {
     if ((action.id == "com.upspot.control" ||
          (action.id == "org.freedesktop.systemd1.manage-units" &&
@@ -574,6 +574,11 @@ systemctl restart polkit 2>/dev/null || true
 	return a.GetDashboard()
 }
 
+var (
+	polkitCachedOK   bool
+	polkitCachedTime time.Time
+)
+
 func isPasswordlessConfigured() bool {
 	if _, err := os.Stat("/usr/local/bin/upspot"); err != nil {
 		return false
@@ -581,10 +586,22 @@ func isPasswordlessConfigured() bool {
 	if _, err := os.Stat("/usr/share/polkit-1/actions/com.upspot.policy"); err != nil {
 		return false
 	}
-	if _, err := os.Stat("/etc/polkit-1/rules.d/50-upspot.rules"); err != nil {
+	if _, err := os.Stat("/usr/share/polkit-1/rules.d/50-upspot.rules"); err == nil {
+		return true
+	}
+	if polkitCachedOK {
+		return true
+	}
+	if time.Since(polkitCachedTime) < 10*time.Second {
 		return false
 	}
-	return true
+	polkitCachedTime = time.Now()
+	cmd := exec.Command("pkexec", "--disable-internal-agent", "/usr/local/bin/upspot", "doctor")
+	if cmd.Run() == nil {
+		polkitCachedOK = true
+		return true
+	}
+	return false
 }
 
 func findUpspotBinary() (string, error) {

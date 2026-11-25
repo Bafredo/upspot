@@ -23,9 +23,9 @@ install -m 0755 "${SRC_BIN}" /usr/local/bin/upspot
 echo "[2/5] Installing Polkit policy to /usr/share/polkit-1/actions/com.upspot.policy..."
 install -m 0644 "${ROOT_DIR}/packaging/com.upspot.policy" /usr/share/polkit-1/actions/com.upspot.policy
 
-echo "[3/5] Installing passwordless Polkit rule to /etc/polkit-1/rules.d/50-upspot.rules..."
-mkdir -p /etc/polkit-1/rules.d
-install -m 0644 "${ROOT_DIR}/packaging/50-upspot.rules" /etc/polkit-1/rules.d/50-upspot.rules
+echo "[3/5] Installing passwordless Polkit rule to /usr/share/polkit-1/rules.d/50-upspot.rules..."
+mkdir -p /usr/share/polkit-1/rules.d
+install -m 0644 "${ROOT_DIR}/packaging/50-upspot.rules" /usr/share/polkit-1/rules.d/50-upspot.rules
 
 echo "[4/5] Installing default config to /etc/upspot/upspot.json (if absent)..."
 mkdir -p /etc/upspot
